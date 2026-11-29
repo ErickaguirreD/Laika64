@@ -84,9 +84,10 @@ function badName(tag) {
 }
 const NAME_HOLD_S = 30 * 86400;  // a gamertag given up by a rename stays its old owner's this long (held_names): nobody
                                  // else takes it at once and gets the invitations and messages sent to that name
-const PROTOCOLS = [2, 3, 4, 5, 6];  // xb_online.cpp ONLINE_PROTO values the rooms serve (3: a room's size, back to its lobby;
+const PROTOCOLS = [2, 3, 4, 5, 6, 7];  // xb_online.cpp ONLINE_PROTO values the rooms serve (3: a room's size, back to its lobby;
                                  // 4: each player's country and connection in "players"; 5: two or three on one console;
-                                 // 6: "left" lines saying why a player went)
+                                 // 6: "left" lines saying why a player went; 7: whether each has the game's HD pack)
+const CONN_CABLE = 1;            // xb_online.h ONLINE_CONN_CABLE: a room for cable only lets in no other
 const LEAVE_WHY = ["left", "nogame", "gone", "kicked"];
 const ROOM_LOG_S = 7 * 86400;    // the rooms' comings and goings (room_log) kept this long
 const ROOM_PLAYERS = 4;
@@ -570,7 +571,8 @@ export default {
 // to the others as a message of type BYE (4) from its port - whether it closed its connection or said
 // "back": out of the game, back in the room's lobby (it gets "players" lines again). When nobody plays any
 // more the room waits again with whoever is left, the first of them its host. A text word ("none", "full",
-// "started", "closed", "old", "expired", "auth", "busy", "password", "kicked") comes before a close that
+// "started", "closed", "old", "expired", "auth", "busy", "password", "kicked", "lan": a Wi-Fi console
+// at a room for cable only) comes before a close that
 // says why. Each room is one Durable Object, named by its code, and listed in D1 while it lasts.
 async function room(request, url, env) {
   if (request.headers.get("upgrade") !== "websocket") return new Response("WebSocket only\n", { status: 426 });
@@ -589,6 +591,8 @@ async function room(request, url, env) {
     args.set("crc2", clean(q.get("crc2"), 8));
     args.set("art", /^[A-Z0-9]{4}$|^X[0-9A-F]{8}$/.test(q.get("art") ?? "") ? q.get("art") : "");   // its box art's key (xb_art.cpp)
     args.set("size", String(Math.max(2, Math.min(parseInt(q.get("max") ?? "", 10) || ROOM_PLAYERS, ROOM_PLAYERS))));
+    args.set("lan", q.get("lan") === "1" ? "1" : "0");   // consoles on a cable only (its host too)
+    if (q.get("lan") === "1" && args.get("conn") !== String(CONN_CABLE)) return refuse("lan");
     // A code no room is using: a few tries among 900000.
     for (let k = 0; k < 8; k++) {
       const code = String(100000 + Math.floor(Math.random() * 900000));
@@ -702,7 +706,7 @@ export class Inbox {
 async function lobbyRows(db, t, since) {
   // The host's time to the server with each room waiting (a console adds its own: its time to the host).
   const [rooms, chat, online] = await db.batch([
-    db.prepare("SELECT r.code, r.host, r.avatar, r.players, r.game, r.name, r.locked, r.size, r.started, r.tags, r.art, r.crc, " +
+    db.prepare("SELECT r.code, r.host, r.avatar, r.players, r.game, r.name, r.locked, r.size, r.started, r.tags, r.art, r.crc, r.lan, " +
       "(SELECT u.ms FROM users u WHERE u.lower = lower(r.host)) AS ms FROM rooms r WHERE r.updated > ? OR (r.started > 0 AND r.updated > ?) " +
       "ORDER BY r.started, r.updated DESC LIMIT 60")
       .bind(t - ROOM_LIST_S, t - ROOM_LIST_PLAY_S),
@@ -711,7 +715,7 @@ async function lobbyRows(db, t, since) {
       .bind(t - ONLINE_S, LOBBY_USERS),
   ]);
   return [
-    ...rooms.results.filter((r) => !r.started).map((r) => ["R", r.code, r.host, r.avatar, r.players, r.game, r.name, r.locked, r.size, r.ms ?? 0, r.art, r.crc ?? ""].join("\t")),
+    ...rooms.results.filter((r) => !r.started).map((r) => ["R", r.code, r.host, r.avatar, r.players, r.game, r.name, r.locked, r.size, r.ms ?? 0, r.art, r.crc ?? "", r.lan ?? 0].join("\t")),
     ...rooms.results.filter((r) => r.started).map((r) => ["G", r.code, r.game, Math.max(0, t - r.started), r.tags, r.art].join("\t")),
     ...online.results.map((u) => ["U", u.name, u.country, u.avatar, u.status, u.room, u.ms, u.conn, u.playing ? Math.max(0, t - u.playing) : 0].join("\t")),
     ...chat.results.reverse().map((m) => ["C", m.id, m.tag, m.avatar, m.text, Math.max(0, t - m.at)].join("\t"))];
@@ -908,7 +912,7 @@ export class Room {
   // The room's own state kept for when it wakes.
   async save() {
     await this.state.storage.put("room", { open: this.open, started: this.started, code: this.code, name: this.name, size: this.size,
-      pass: this.pass, game: this.game, startedAt: this.startedAt, inGame: [...(this.inGame ?? new Map())], last: this.last, seq: this.seq ?? 0 });
+      pass: this.pass, game: this.game, lan: this.lan ?? false, startedAt: this.startedAt, inGame: [...(this.inGame ?? new Map())], last: this.last, seq: this.seq ?? 0 });
   }
 
   // A player's state kept on its socket (all but the socket itself).
@@ -980,6 +984,10 @@ export class Room {
         await this.log(q.get("tag"), "refused full");
         return refuse("full");
       }
+      if (this.lan && (parseInt(q.get("conn"), 10) || 0) !== CONN_CABLE) {
+        await this.log(q.get("tag"), "refused lan");
+        return refuse("lan");
+      }
       if (this.pass && (await sha256(this.code + (q.get("pass") ?? ""))) !== this.pass) {
         await this.log(q.get("tag"), "refused password");
         return refuse("password");
@@ -990,7 +998,7 @@ export class Room {
     this.state.acceptWebSocket(ws);   // (binary messages reach webSocketMessage as ArrayBuffers)
     this.seq = (this.seq ?? 0) + 1;
     const p = { ws, seq: this.seq, tag: q.get("tag"), avatar: parseInt(q.get("avatar"), 10) || 0, port: 0, rtt: 0, playing: false,
-      country: q.get("country") || "--", conn: parseInt(q.get("conn"), 10) || 0, proto: parseInt(q.get("proto"), 10) || 0, seen: Date.now(), local: 1 };
+      country: q.get("country") || "--", conn: parseInt(q.get("conn"), 10) || 0, proto: parseInt(q.get("proto"), 10) || 0, seen: Date.now(), local: 1, hd: 0 };
     this.last = Date.now();
     if (create) {
       this.open = true;
@@ -1001,13 +1009,14 @@ export class Room {
       this.size = Math.max(2, Math.min(parseInt(q.get("size"), 10) || ROOM_PLAYERS, ROOM_PLAYERS));
       this.pass = q.get("pass") ? await sha256(this.code + q.get("pass")) : "";   // kept hashed
       this.game = { name: q.get("game") ?? "", crc1: q.get("crc1") ?? "", crc2: q.get("crc2") ?? "", art: q.get("art") ?? "" };
+      this.lan = q.get("lan") === "1";
       this.players = [p];
       ws.send("created " + this.code);
     } else this.players.push(p);
     this.keep(p);
     await this.save();
     await this.log(p.tag, create ? "created" : "joined");
-    ws.send(["game", this.game.crc1, this.game.crc2, this.game.name, this.name, this.size].join("\t"));
+    ws.send(["game", this.game.crc1, this.game.crc2, this.game.name, this.name, this.size, this.lan ? 1 : 0].join("\t"));
     this.roster();
     await this.list();
     await this.state.storage.setAlarm(Date.now() + ROOM_BEAT_MS);
@@ -1104,8 +1113,9 @@ export class Room {
     const list = this.players.flatMap((p) => [p.tag, p.avatar, p.rtt]);
     const list4 = this.players.flatMap((p) => [p.tag, p.avatar, p.rtt, p.country, p.conn]);
     const list5 = this.players.flatMap((p) => [p.tag, p.avatar, p.rtt, p.country, p.conn, p.local]);
+    const list7 = this.players.flatMap((p) => [p.tag, p.avatar, p.rtt, p.country, p.conn, p.local, p.hd ? 1 : 0]);
     this.players.forEach((p, i) => {
-      if (!p.playing) this.send(p, ["players", i, ...(p.proto >= 5 ? list5 : p.proto >= 4 ? list4 : list)].join("\t"));
+      if (!p.playing) this.send(p, ["players", i, ...(p.proto >= 7 ? list7 : p.proto >= 5 ? list5 : p.proto >= 4 ? list4 : list)].join("\t"));
     });
   }
 
@@ -1115,13 +1125,13 @@ export class Room {
     const db = this.env.DB;
     try {
       if (this.open && this.players.length)
-        await db.prepare("INSERT INTO rooms (code, host, avatar, players, game, name, locked, updated, size, started, tags, art, crc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+        await db.prepare("INSERT INTO rooms (code, host, avatar, players, game, name, locked, updated, size, started, tags, art, crc, lan) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
           "ON CONFLICT (code) DO UPDATE SET host = excluded.host, avatar = excluded.avatar, players = excluded.players, game = excluded.game, " +
           "name = excluded.name, locked = excluded.locked, updated = excluded.updated, size = excluded.size, started = excluded.started, tags = excluded.tags, art = excluded.art, " +
-          "crc = excluded.crc")
+          "crc = excluded.crc, lan = excluded.lan")
           .bind(this.code, this.players[0].tag, this.players[0].avatar, this.total(), this.game.name, this.name, this.pass ? 1 : 0, now(),
             this.size, this.started ? this.startedAt : 0, this.started ? this.playing().map((p) => p.tag).join(",") : "", this.game.art,
-            (this.game.crc1 + " " + this.game.crc2).trim()).run();
+            (this.game.crc1 + " " + this.game.crc2).trim(), this.lan ? 1 : 0).run();
       else if (this.code) await db.prepare("DELETE FROM rooms WHERE code = ?").bind(this.code).run();
       if (!beat) await lobbyBump(this.env);
     } catch (e) {
@@ -1158,6 +1168,14 @@ export class Room {
       } else if (p.playing && data.startsWith("status\t")) {
         const what = clean(data.slice(7), 8);
         for (const o of this.playing()) if (o !== p) this.send(o, ["status", p.port, p.tag, what].join("\t"));
+      } else if (!this.started && !this.counting && data.startsWith("hd\t")) {
+        // Whether that console has the game's HD pack (the one an online game uses): all of them, and it is used.
+        const hd = data.slice(3) === "1" ? 1 : 0;
+        if (hd !== (p.hd ? 1 : 0)) {
+          p.hd = hd;
+          this.keep(p);
+          this.roster();
+        }
       } else if (!this.started && !this.counting && data.startsWith("local\t")) {
         // How many play on that console (1-3): the room's places permitting.
         const n = parseInt(data.slice(6), 10);
@@ -1218,7 +1236,9 @@ export class Room {
     this.inGame = new Map(this.players.map((p) => [p.port, p.tag]));   // who may come back to it (Room.rejoin)
     for (const p of this.players) this.keep(p);
     await this.save();
-    for (const p of this.players) this.send(p, ["start", owner.length, p.port, p.local, owner.join(",")].join("\t"));
+    // (then 1 when every console has the game's HD pack: all of them use it)
+    const hd = this.players.every((p) => p.hd) ? 1 : 0;
+    for (const p of this.players) this.send(p, ["start", owner.length, p.port, p.local, owner.join(","), hd].join("\t"));
     await this.together();
     await this.list();
     await this.state.storage.setAlarm(Date.now() + ROOM_PLAY_BEAT_MS);
