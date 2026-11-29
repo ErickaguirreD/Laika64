@@ -165,8 +165,10 @@ const char *HiresPackFolder(void);   // the folder (its name) the packs are in: 
 // 0: not chosen): its own folder's, then (another game's packs) that folder's.
 int HiresActiveFor(char *file, size_t size);
 // The HD pack an online game uses (the same on every console; Smash Remix's and Mario Kart 64's chosen): 1 when the
-// game (`romName`, its header's) has one, its title, author and .hts file name, and whether this console has it.
-int MenuOnlineHdPack(const char *romName, const char **title, const char **author, char *file, size_t fileSize, int *installed);
+// game (`romName`, its header's; `code` and `romPath` as for HiresScanPacks) has one, its title, author and .hts file
+// name, and whether this console has it where the game looks for its packs.
+int MenuOnlineHdPack(const char *romName, const char *code, const char *romPath, const char **title, const char **author,
+                     char *file, size_t fileSize, int *installed);
 int HiresPackCount(void);
 const char *HiresPackName(int i);   // i: 0..HiresPackCount()-1, just the .hts file name
 const char *HiresPackPath(int i);   // the full <textures folder>\<rom>\... path, to open it

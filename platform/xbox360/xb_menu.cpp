@@ -10892,29 +10892,31 @@ void HiresSetFolder(const char *folder)
     hd_forget();   // another folder of texture folders
 }
 
-// The HD pack an online game uses, the same on every console: Smash Remix's is Smash Remix Ultimate 480p, Mario
-// Kart 64's MK64 Reloaded, any other game's the first of the catalog's for it. 1 when the game has one, its title
-// and author, its .hts file name (as installed) and whether this console has it.
-int MenuOnlineHdPack(const char *romName, const char **title, const char **author, char *file, size_t fileSize, int *installed)
+// The HD pack an online game uses, the same on every console: Smash Remix's is Smash Remix Ultimate 480p (also for
+// the ROMs named after it - Remix Extra 0.60's header says "REMIX EXTRA"), Mario Kart 64's MK64 Reloaded, any other
+// game's the first of the catalog's for it. 1 when the game has one, its title and author, its .hts file name (as
+// installed) and whether this console has it - among the packs HiresOpen looks at for the game (HiresScanPacks: a
+// hack's original game's too), so that what the room is told is what the game loads.
+int MenuOnlineHdPack(const char *romName, const char *code, const char *romPath, const char **title, const char **author,
+                     char *file, size_t fileSize, int *installed)
 {
     static const char *const prefer[][2] = { { "SMASH REMIX", "Smash Remix Ultimate 480p" }, { "MARIOKART64", "MK64 Reloaded" } };
+    const char *name = strstr(romName, "REMIX") ? "SMASH REMIX" : romName;   // the catalog's name for it
     const HiresPackEntry *e = NULL;
-    char folder[64], path[320];
     int i, k;
     *installed = 0;
     for (k = 0; !e && k < (int)(sizeof(prefer) / sizeof(prefer[0])); k++)
-        if (!strcmp(romName, prefer[k][0]))
-            for (i = 0; i < HiresPackCountFor(romName); i++)
-                if (!strcmp(HiresPackGet(romName, i)->title, prefer[k][1])) { e = HiresPackGet(romName, i); break; }
-    if (!e && HiresPackCountFor(romName) > 0) e = HiresPackGet(romName, 0);
+        if (!strcmp(name, prefer[k][0]))
+            for (i = 0; i < HiresPackCountFor(name); i++)
+                if (!strcmp(HiresPackGet(name, i)->title, prefer[k][1])) { e = HiresPackGet(name, i); break; }
+    if (!e && HiresPackCountFor(name) > 0) e = HiresPackGet(name, 0);
     if (!e) return 0;
     if (title) *title = e->title;
     if (author) *author = e->author;
     HiresPackFileName(e, file, fileSize);
-    HiresFolderName(romName, folder, sizeof(folder));
-    _snprintf(path, sizeof(path) - 1, "%s\\%s\\%s", s_hiresDir, folder, file);
-    path[sizeof(path) - 1] = 0;
-    *installed = GetFileAttributesA(path) != (DWORD)-1;
+    HiresScanPacks(romName, code, romPath);
+    for (i = 0; i < HiresPackCount(); i++)
+        if (!_stricmp(HiresPackName(i), file)) { *installed = 1; break; }
     return 1;
 }
 
@@ -16367,7 +16369,7 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
             hdKnown = 1;
             if (read_header(file.c_str(), &hr))
             {
-                hdHas = MenuOnlineHdPack(hr.name, &hdTitle, &hdAuthor, hdFile, sizeof(hdFile), &hdHave);
+                hdHas = MenuOnlineHdPack(hr.name, hr.gameCode, file.c_str(), &hdTitle, &hdAuthor, hdFile, sizeof(hdFile), &hdHave);
                 h64_rom_free(&hr);
             }
             OnlineRoomHd(hdHas && hdHave);

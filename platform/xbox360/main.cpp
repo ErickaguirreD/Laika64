@@ -4643,7 +4643,7 @@ static int RunGameBody(IDirect3DDevice9 *dev, Config *c, const char *romPath)
         int has = 0;
         s_netHiTex = c->hiTex;
         c->hiTex = 0;
-        if (s_netRoomHd && MenuOnlineHdPack(sys->rom.name, NULL, NULL, s_netHiresFile, sizeof(s_netHiresFile), &has) && has)
+        if (s_netRoomHd && MenuOnlineHdPack(sys->rom.name, sys->rom.gameCode, s_hiresRomPath, NULL, NULL, s_netHiresFile, sizeof(s_netHiresFile), &has) && has)
         {
             c->hiTex = 1;
             H64_INFO("[net] every console has the HD pack %s: used", s_netHiresFile);
