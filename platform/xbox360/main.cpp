@@ -1243,6 +1243,7 @@ static void HiresRemember(const Config *c)
 static u32 s_netDelay = 3;
 static u32 s_netReads;              // controller reads so far
 static u32 s_netHave[NET_PLAYERS + 1];          // per port: its inputs received, reads [0, have)
+static u32 s_netInAt[NET_PLAYERS + 1][NET_RING];   // per port and s_netIn slot: the read its input is of + 1 (0: none)
 static u8 s_netGone[NET_PLAYERS + 1];           // per port: it left the game
 // Per console: the room said it left while it was still heard directly (the room had lost it, not the game): it
 // leaves only once the direct way from it goes quiet too.
@@ -1521,17 +1522,23 @@ static int NetMessage(const NetMsg *m)
     if (s_netFromRoom) s_netRoomFrom[p] = GetTickCount();
     if ((type == NM_INPUT || type == NM_INPUT2) && q <= s_netPlayers && s_netOwner[q] == p && !s_netGone[q])
     {
+        // Each read's input kept with its read; s_netHave grows only over inputs in a row. Taken as the last one
+        // that came, a message lost on the way (directly) or overtaken (the room's copy of it later than the next
+        // ones directly) left a hole read with the input of NET_RING reads before - one console out of step with the
+        // others (Smash Remix, 3 consoles, the direct way to one of them going and coming, 2026-11-28).
         const u32 n = type == NM_INPUT2 ? 2 : 1;
         u32 k;
         for (k = 0; k < n; k++)
         {
-            const u32 v = k ? m->c : m->b;
-            H64Pad *pad = &s_netIn[q][(m->a + k) % NET_RING];
+            const u32 r = m->a + k, v = k ? m->c : m->b;
+            H64Pad *pad = &s_netIn[q][r % NET_RING];
+            if (r < s_netHave[q] || r >= s_netHave[q] + NET_RING) continue;   // had already, or too far ahead to keep
             pad->buttons = (u16)(v >> 16);
             pad->x = (s8)(v >> 8);
             pad->y = (s8)v;
+            s_netInAt[q][r % NET_RING] = r + 1;
         }
-        if (m->a + n > s_netHave[q]) s_netHave[q] = m->a + n;
+        while (s_netInAt[q][s_netHave[q] % NET_RING] == s_netHave[q] + 1) s_netHave[q]++;
     }
     else if (type == NM_HASH)
     {
@@ -1877,6 +1884,24 @@ static void NetPad(H64System *sys)
             // freezes at the same frame on both, Mario Kart 2026-11-18).
             if (s_netMode > 0 && GetTickCount() - s_netLastSend >= (s_netP2p ? NET_P2P_NUDGE_MS : NET_PING_MS)) NetSend(NM_PING, GetTickCount(), s_netBusyMine, 0);
             if (s_netMode > 0 && !NetReady(n) && GetTickCount() - s_netLastRecv > NET_TIMEOUT_MS) NetEnd("las demas consolas no responden");
+            if (s_netMode > 0 && s_netP2p && GetTickCount() - waitAt >= 1000)
+            {
+                // Directly, an input missing while later ones of that port came (more packets lost in a row than each
+                // repeats): only the room's copies bring it - everyone sends its last inputs there (NetP2pOff).
+                for (p = 1; p <= s_netPlayers; p++)
+                {
+                    u32 d;
+                    if (NET_MINE(p) || s_netGone[p] || s_netHave[p] > n) continue;
+                    for (d = 1; d < 64; d++)
+                        if (s_netInAt[p][(s_netHave[p] + d) % NET_RING] == s_netHave[p] + d + 1) break;
+                    if (d < 64) break;
+                }
+                if (p <= s_netPlayers)
+                {
+                    H64_INFO("[net] port %d: input %u missing, later ones here (read %u)", p, s_netHave[p], n);
+                    NetP2pOff(1);
+                }
+            }
             if (s_netMode > 0 && !s_netP2p && s_netP2pOffAt && s_netWs && GetTickCount() - waitAt >= 2000 && GetTickCount() - offSaidAt >= 2000)
             {
                 // On the room and nothing coming: a console still (or again) direct sends its inputs only that way.
@@ -2366,6 +2391,7 @@ static void NetConnect(H64System *sys, const Config *c)
     if (!relay) ioctlsocket(s_netSock, FIONBIO, &nb);
     s_netReads = 0;
     memset(s_netIn, 0, sizeof(s_netIn));
+    memset(s_netInAt, 0, sizeof(s_netInAt));
     memset(s_netGone, 0, sizeof(s_netGone));
     memset(s_netByeHeld, 0, sizeof(s_netByeHeld));
     for (p = 0; p <= NET_PLAYERS; p++) s_netHave[p] = s_netDelay;   // the first reads have no input from anyone: neutral on all
