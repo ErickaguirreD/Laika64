@@ -14,15 +14,26 @@ extern "C" VOID XeCryptRandom(PBYTE pb, DWORD cb);   // xboxkrnl export
 
 #define SO_MARKINSECURE 0x5801      // RGH homebrew: this socket outside Xbox Live (as xb_net.cpp)
 #define P2P_MAGIC 0x4C363450u       // "L64P"
-#define P2P_STUN_HOST "stun.cloudflare.com"
-#define P2P_STUN_PORT 3478
+#define P2P_STUN_MS 1500            // the STUN servers' answers waited for at most
 #define P2P_MSGS 12                 // messages in one packet at most
 #define P2P_QUEUE 512               // messages received and not read yet
 #define P2P_HEARD_MS 1000           // a console heard this lately: "heard" in the packets (probes go every 100 ms)
 
 // A packet: the header, then `count` messages of 16 bytes.
-struct P2pHead { u32 magic, token; u8 port, kind, heard, count; };   // kind 0: probe, 1: messages
-enum { P2P_PROBE = 0, P2P_DATA };
+struct P2pHead { u32 magic, token; u8 port, kind, heard, count; };   // kind 0: probe, 1: messages, 2: passed on
+// P2P_RELAY: another console's messages the sender (the game's host, P2pRelay) passes on to one that does not reach it:
+// each message's first byte (its type's high byte) is the port it comes from.
+enum { P2P_PROBE = 0, P2P_DATA, P2P_RELAY };
+
+// The STUN servers asked at once: the first answer is the address told to the others; two answers with different ports
+// mean a router that maps each destination apart ("hard": the direct way between two of them rarely opens).
+static const struct { const char *host; u_short port; const char *name; } s_stun[] = {
+    { "stun.cloudflare.com", 3478, "Cloudflare" },
+    { "stun.l.google.com", 19302, "Google" },
+};
+#define P2P_STUNS (int)(sizeof(s_stun) / sizeof(s_stun[0]))
+static int s_natHard;   // P2pNatHard
+static int s_drop;      // P2pSetDrop
 
 struct P2pPeerAddr
 {
@@ -62,54 +73,92 @@ static void addr_text(const sockaddr_in *a, char *out, size_t size)
     out[size - 1] = 0;
 }
 
-// The address the internet sees this socket at (STUN Binding, RFC 5389's XOR-MAPPED-ADDRESS): 1 when answered.
-static int stun_ask(sockaddr_in *mapped)
+// The address the internet sees this socket at (STUN Binding, RFC 5389's XOR-MAPPED-ADDRESS), asked of every server in
+// s_stun at once: 1 when one answered (*mapped: the first answer). With two answers, s_natHard: their ports differ.
+static int stun_parse(const u8 *buf, int n, const u8 *req, sockaddr_in *mapped)
 {
-    u8 req[20], buf[512];
-    sockaddr_in sa;
-    unsigned long ip = 0;
-    DWORD t0, sentAt = 0;
-    memset(req, 0, sizeof(req));
-    req[1] = 0x01;                                       // Binding Request, no attributes
-    req[4] = 0x21; req[5] = 0x12; req[6] = 0xA4; req[7] = 0x42;   // the magic cookie
-    XeCryptRandom(req + 8, 12);                          // the transaction id
-    if (!NetResolve(P2P_STUN_HOST, &ip)) return 0;
-    memset(&sa, 0, sizeof(sa));
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons(P2P_STUN_PORT);
-    sa.sin_addr.s_addr = ip;
-    for (t0 = GetTickCount(); GetTickCount() - t0 < 1500;)
+    int at = 20, len;
+    if (n < 20 || buf[0] != 0x01 || buf[1] != 0x01 || memcmp(buf + 4, req + 4, 16)) return 0;   // a Binding Success for this request
+    len = (buf[2] << 8) | buf[3];
+    if (len > n - 20) len = n - 20;
+    while (at + 4 <= 20 + len)
     {
-        sockaddr_in from;
-        int fl = sizeof(from), n;
-        if (GetTickCount() - sentAt >= 400) { sendto(s_sock, (const char *)req, sizeof(req), 0, (const sockaddr *)&sa, sizeof(sa)); sentAt = GetTickCount(); }
-        n = recvfrom(s_sock, (char *)buf, sizeof(buf), 0, (sockaddr *)&from, &fl);
-        if (n < 20) { Sleep(10); continue; }
-        if (buf[0] != 0x01 || buf[1] != 0x01 || memcmp(buf + 4, req + 4, 16)) continue;   // a Binding Success for this request
+        const int type = (buf[at] << 8) | buf[at + 1], alen = (buf[at + 2] << 8) | buf[at + 3];
+        const u8 *v = buf + at + 4;
+        if ((type == 0x0020 || type == 0x0001) && alen >= 8 && v[1] == 0x01)   // XOR-MAPPED-ADDRESS (or MAPPED-ADDRESS), IPv4
         {
-            int at = 20, len = (buf[2] << 8) | buf[3];
-            if (len > n - 20) len = n - 20;
-            while (at + 4 <= 20 + len)
-            {
-                const int type = (buf[at] << 8) | buf[at + 1], alen = (buf[at + 2] << 8) | buf[at + 3];
-                const u8 *v = buf + at + 4;
-                if ((type == 0x0020 || type == 0x0001) && alen >= 8 && v[1] == 0x01)   // XOR-MAPPED-ADDRESS (or MAPPED-ADDRESS), IPv4
-                {
-                    const int x = type == 0x0020;
-                    u8 *ipb = (u8 *)&mapped->sin_addr;
-                    memset(mapped, 0, sizeof(*mapped));
-                    mapped->sin_family = AF_INET;
-                    mapped->sin_port = htons((u_short)((((v[2] << 8) | v[3]) ^ (x ? 0x2112 : 0)) & 0xFFFF));
-                    ipb[0] = (u8)(v[4] ^ (x ? 0x21 : 0)); ipb[1] = (u8)(v[5] ^ (x ? 0x12 : 0));
-                    ipb[2] = (u8)(v[6] ^ (x ? 0xA4 : 0)); ipb[3] = (u8)(v[7] ^ (x ? 0x42 : 0));
-                    return 1;
-                }
-                at += 4 + ((alen + 3) & ~3);
-            }
+            const int x = type == 0x0020;
+            u8 *ipb = (u8 *)&mapped->sin_addr;
+            memset(mapped, 0, sizeof(*mapped));
+            mapped->sin_family = AF_INET;
+            mapped->sin_port = htons((u_short)((((v[2] << 8) | v[3]) ^ (x ? 0x2112 : 0)) & 0xFFFF));
+            ipb[0] = (u8)(v[4] ^ (x ? 0x21 : 0)); ipb[1] = (u8)(v[5] ^ (x ? 0x12 : 0));
+            ipb[2] = (u8)(v[6] ^ (x ? 0xA4 : 0)); ipb[3] = (u8)(v[7] ^ (x ? 0x42 : 0));
+            return 1;
         }
+        at += 4 + ((alen + 3) & ~3);
     }
     return 0;
 }
+
+static int stun_ask(sockaddr_in *mapped)
+{
+    u8 req[P2P_STUNS][20], buf[512];
+    sockaddr_in sa[P2P_STUNS], got[P2P_STUNS];
+    int have[P2P_STUNS], k, answers = 0, first = -1;
+    DWORD t0, sentAt = 0;
+    char text[P2P_STUNS][32];
+    s_natHard = 0;
+    for (k = 0; k < P2P_STUNS; k++)
+    {
+        unsigned long ip = 0;
+        have[k] = 0;
+        memset(req[k], 0, sizeof(req[k]));
+        req[k][1] = 0x01;                                                   // Binding Request, no attributes
+        req[k][4] = 0x21; req[k][5] = 0x12; req[k][6] = 0xA4; req[k][7] = 0x42;   // the magic cookie
+        XeCryptRandom(req[k] + 8, 12);                                      // the transaction id
+        memset(&sa[k], 0, sizeof(sa[k]));
+        if (!NetResolve(s_stun[k].host, &ip)) { have[k] = -1; continue; }   // (not reached: not asked)
+        sa[k].sin_family = AF_INET;
+        sa[k].sin_port = htons(s_stun[k].port);
+        sa[k].sin_addr.s_addr = ip;
+    }
+    for (t0 = GetTickCount(); GetTickCount() - t0 < P2P_STUN_MS;)
+    {
+        sockaddr_in from;
+        int fl = sizeof(from), n, waiting = 0;
+        for (k = 0; k < P2P_STUNS; k++)
+            if (!have[k]) waiting = 1;
+        if (!waiting) break;
+        if (GetTickCount() - sentAt >= 400)
+        {
+            for (k = 0; k < P2P_STUNS; k++)
+                if (!have[k]) sendto(s_sock, (const char *)req[k], sizeof(req[k]), 0, (const sockaddr *)&sa[k], sizeof(sa[k]));
+            sentAt = GetTickCount();
+        }
+        n = recvfrom(s_sock, (char *)buf, sizeof(buf), 0, (sockaddr *)&from, &fl);
+        if (n < 20) { Sleep(10); continue; }
+        for (k = 0; k < P2P_STUNS; k++)
+            if (!have[k] && stun_parse(buf, n, req[k], &got[k]))
+            {
+                have[k] = 1;
+                answers++;
+                if (first < 0) first = k;
+            }
+    }
+    for (k = 0; k < P2P_STUNS; k++)
+        if (have[k] == 1) addr_text(&got[k], text[k], sizeof(text[k]));
+        else strcpy(text[k], have[k] < 0 ? "not found" : "no answer");
+    if (answers >= 2) s_natHard = got[0].sin_port != got[1].sin_port || got[0].sin_addr.s_addr != got[1].sin_addr.s_addr;
+    H64_INFO("[p2p] STUN: %s %s, %s %s -> %s", s_stun[0].name, text[0], s_stun[1].name, text[1],
+             answers >= 2 ? (s_natHard ? "router maps each address apart (hard)" : "same address for both (easy)") : answers ? "one answer" : "none");
+    if (first < 0) return 0;
+    *mapped = got[first];
+    return 1;
+}
+
+int P2pNatHard(void) { return s_natHard; }
+void P2pSetDrop(int port) { s_drop = port; }
 
 int P2pOpen(u32 token, int myPort, char *cand, size_t size)
 {
@@ -191,18 +240,28 @@ static void read_packets(void)
         if (n < (int)sizeof(P2pHead)) { if (n < 0) return; continue; }
         memcpy(&h, buf, sizeof(h));
         if (h.magic != P2P_MAGIC || h.token != s_token || h.port < 1 || h.port > P2P_PLAYERS || h.port == s_myPort) continue;
+        if (h.port == s_drop) continue;   // (laika64dev.ini p2pdrop)
         pe = &s_peer[h.port];
         pe->addr = from;   // the way its packets come is the way back
         pe->heard = 1;
         pe->hearsMe = (h.heard >> s_myPort) & 1;
         pe->lastHeard = GetTickCount();
-        if (h.kind != P2P_DATA) continue;
+        if (h.kind != P2P_DATA && h.kind != P2P_RELAY) continue;
         for (k = 0; k < h.count && (int)sizeof(P2pHead) + (k + 1) * 16 <= n; k++)
         {
             const int next = (s_qTail + 1) % P2P_QUEUE;
+            const u8 *m = buf + sizeof(P2pHead) + k * 16;
+            int from = h.port;
+            if (h.kind == P2P_RELAY)
+            {
+                // Passed on by the host: the port it comes from in its first byte; that console heard now (through it).
+                from = m[0];
+                if (from < 1 || from > P2P_PLAYERS || from == s_myPort) continue;
+                s_peer[from].lastHeard = GetTickCount();
+            }
             if (next == s_qHead) break;   // full: the rest is lost (the next packets repeat the inputs)
-            s_queue[s_qTail][0] = h.port;
-            memcpy(s_queue[s_qTail] + 1, buf + sizeof(P2pHead) + k * 16, 16);
+            s_queue[s_qTail][0] = (u8)from;
+            memcpy(s_queue[s_qTail] + 1, m, 16);
             s_qTail = next;
         }
     }
@@ -255,6 +314,23 @@ void P2pSend(const void *msgs, int count)
     memcpy(pkt + sizeof(h), msgs, count * 16);
     for (p = 1; p <= P2P_PLAYERS; p++)
         if (p != s_myPort && s_peer[p].heard) send_to(p, pkt, sizeof(h) + count * 16);
+}
+
+void P2pRelay(int toPort, const void *msgs, int count)
+{
+    u8 pkt[sizeof(P2pHead) + P2P_MSGS * 16];
+    P2pHead h;
+    if (s_sock == INVALID_SOCKET || toPort < 1 || toPort > P2P_PLAYERS || toPort == s_myPort || !s_peer[toPort].heard || count <= 0) return;
+    if (count > P2P_MSGS) count = P2P_MSGS;
+    h.magic = P2P_MAGIC;
+    h.token = s_token;
+    h.port = (u8)s_myPort;
+    h.kind = P2P_RELAY;
+    h.heard = heard_mask();
+    h.count = (u8)count;
+    memcpy(pkt, &h, sizeof(h));
+    memcpy(pkt + sizeof(h), msgs, count * 16);
+    send_to(toPort, pkt, sizeof(h) + count * 16);
 }
 
 int P2pRecv(void *msg, int *port)

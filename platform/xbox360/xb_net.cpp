@@ -254,6 +254,32 @@ void NetSetBlackhole(int on) { InterlockedExchange(&s_blackhole, on ? 1 : 0); }
 // when the ROM list was left and asked them to stop (a user's console, 3.4, then a crash).
 // The socket is blocking again after it. 1 when connected.
 #define NET_CONNECT_MS 4000
+// A slow network (a user's console, 3.6.5: every connection to port 443 timed out at 4 s while the DNS
+// answered) gets longer: until one connection worked this session, the first NET_CONNECT_LONG_TRIES wait
+// NET_CONNECT_LONG_MS; after one worked, three times what it took (4 to 10 s).
+#define NET_CONNECT_LONG_MS 10000
+#define NET_CONNECT_LONG_TRIES 2
+static volatile LONG s_connectMs;     // 0 until a connection worked, then the wait used
+static volatile LONG s_connectLong;   // long waits that timed out with none working
+static DWORD connect_wait(void)
+{
+    const LONG known = s_connectMs;
+    if (known) return (DWORD)known;
+    return s_connectLong < NET_CONNECT_LONG_TRIES ? NET_CONNECT_LONG_MS : NET_CONNECT_MS;
+}
+static void connect_done(int ok, DWORD wait, DWORD took)
+{
+    if (ok)
+    {
+        DWORD next = took * 3;
+        if (next < NET_CONNECT_MS) next = NET_CONNECT_MS;
+        if (next > NET_CONNECT_LONG_MS) next = NET_CONNECT_LONG_MS;
+        if (!s_connectMs && took > NET_CONNECT_MS / 2) H64_INFO("[net] slow network: connected in %u ms", took);
+        InterlockedExchange(&s_connectMs, (LONG)next);
+    }
+    else if (!s_connectMs && wait == NET_CONNECT_LONG_MS)
+        InterlockedIncrement(&s_connectLong);
+}
 static int connect_timed(SOCKET s, IN_ADDR ip, const char *host, int port)
 {
     SOCKADDR_IN sa;
@@ -261,6 +287,7 @@ static int connect_timed(SOCKET s, IN_ADDR ip, const char *host, int port)
     int ok, err = 0;
     fd_set wr, ex;
     timeval tv;
+    const DWORD wait = connect_wait(), start = GetTickCount();
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_port = htons((u_short)port);
@@ -274,8 +301,8 @@ static int connect_timed(SOCKET s, IN_ADDR ip, const char *host, int port)
         FD_SET(s, &wr);
         FD_ZERO(&ex);
         FD_SET(s, &ex);
-        tv.tv_sec = NET_CONNECT_MS / 1000;
-        tv.tv_usec = (NET_CONNECT_MS % 1000) * 1000;
+        tv.tv_sec = wait / 1000;
+        tv.tv_usec = (wait % 1000) * 1000;
         // Winsock: a connection made shows as writable, one refused in the exceptions (no SO_ERROR on the console).
         const int got = select(0, NULL, &wr, &ex, &tv);
         if (got > 0 && FD_ISSET(s, &wr) && !FD_ISSET(s, &ex)) ok = 1;
@@ -285,7 +312,13 @@ static int connect_timed(SOCKET s, IN_ADDR ip, const char *host, int port)
         err = WSAGetLastError();
     nb = 0;
     ioctlsocket(s, FIONBIO, &nb);
-    if (!ok) H64_INFO("[net] cannot connect to %s (%d)%s", host, err, s_blackhole ? " (netblackhole)" : "");
+    connect_done(ok, wait, GetTickCount() - start);
+    if (!ok)
+    {
+        const unsigned char *a = (const unsigned char *)&sa.sin_addr;
+        H64_INFO("[net] cannot connect to %s (%u.%u.%u.%u:%d, %d after %u ms)%s", host, a[0], a[1], a[2], a[3], port, err,
+                 GetTickCount() - start, s_blackhole ? " (netblackhole)" : "");
+    }
     return ok;
 }
 
@@ -969,6 +1002,11 @@ void NetWsClose(NetWs *w)
     free(w);
 }
 
+// The answer to the last WebSocket asked for: 101 opened, else its HTTP status (500: the server's Durable Objects
+// failed - their free daily time used up), 0 no answer.
+static volatile LONG s_wsStatus;
+int NetWsLastStatus(void) { return (int)s_wsStatus; }
+
 NetWs *NetWsOpen(const char *host, const char *path)
 {
     static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -997,10 +1035,15 @@ NetWs *NetWsOpen(const char *host, const char *path)
     sa.sin_port = htons(443);
     sa.sin_addr = ip;
     if (s_blackhole) sa.sin_addr.s_addr = inet_addr("192.0.2.1");
-    if (connect(w->s, (const sockaddr *)&sa, sizeof(sa)) != 0 && (WSAGetLastError() != WSAEWOULDBLOCK || !ws_wait(w->s, 1, NET_CONNECT_MS)))
     {
-        H64_INFO("[net] cannot connect to %s (%d)", host, WSAGetLastError());
-        goto fail;
+        const DWORD wait = connect_wait(), start = GetTickCount();
+        const int ok = connect(w->s, (const sockaddr *)&sa, sizeof(sa)) == 0 || (WSAGetLastError() == WSAEWOULDBLOCK && ws_wait(w->s, 1, (int)wait));
+        connect_done(ok, wait, GetTickCount() - start);
+        if (!ok)
+        {
+            H64_INFO("[net] cannot connect to %s (%d after %u ms)", host, WSAGetLastError(), GetTickCount() - start);
+            goto fail;
+        }
     }
     // The TLS client as request() sets it up (fast ciphers first, no trusted roots on the console).
     br_ssl_client_init_full(&w->t->sc, &w->t->xc, NULL, 0);
@@ -1053,11 +1096,13 @@ NetWs *NetWsOpen(const char *host, const char *path)
         {
             if (w->inLen < 12 || memcmp(w->in, "HTTP/1.1 101", 12))
             {
+                InterlockedExchange(&s_wsStatus, w->inLen >= 12 && !memcmp(w->in, "HTTP/1.1 ", 9) ? atoi((const char *)w->in + 9) : 0);
                 H64_INFO("[net] %s%.*s: not a WebSocket (%.12s)", host, path_shown(path), path, (const char *)w->in);
                 goto fail;
             }
             memmove(w->in, w->in + end, w->inLen - end);
             w->inLen -= end;
+            InterlockedExchange(&s_wsStatus, 101);
             return w;
         }
         if (w->inLen >= NET_WS_BUF || GetTickCount() - t0 > NET_TIMEOUT_MS) goto fail;

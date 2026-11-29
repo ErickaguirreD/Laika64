@@ -270,6 +270,16 @@ int OnlineSetProfile(const char *country, int avatar)
     return 1;
 }
 
+// A custom avatar is given on the server (not in the picker): this console takes it when a list shows its own name
+// with one, and keeps it (its rooms and its profile show it too).
+static void own_avatar_seen(const char *name, int avatar)
+{
+    if (avatar < ONLINE_AVATAR_CUSTOM || avatar == s_me.avatar || !s_me.tag[0] || _stricmp(name, s_me.tag)) return;
+    s_me.avatar = avatar;
+    profile_write();
+    H64_INFO("[online] custom avatar %d given by the server", avatar);
+}
+
 // Players with an avatar of their own come first in a list (the others keep their order).
 static void custom_first(std::vector<OnlineUser> *users)
 {
@@ -302,6 +312,7 @@ int OnlineList(int kind, int offset, std::vector<OnlineUser> *out)
         copy(u.name, sizeof(u.name), field(rows[k], r).c_str());
         copy(u.country, sizeof(u.country), field(rows[k], r + 1).c_str());
         u.avatar = atoi(field(rows[k], r + 2).c_str()) % ONLINE_AVATARS;
+        own_avatar_seen(u.name, u.avatar);
         if (r)
         {
             u.pos = atoi(field(rows[k], 0).c_str());
@@ -531,6 +542,22 @@ int OnlineInternetState(void) { return s_inetState; }
 static volatile int s_inboxRtt;   // the inbox's "p" answered "q" (by the server at once, waking nothing): its time, on a
                                   // connection already open - the time to the server, for nothing (0: none yet)
 
+// The next midnight UTC (when the server's daily limits start again) on this console's clock: minutes in the day, -1 unknown.
+static int midnight_utc_here(void)
+{
+    SYSTEMTIME utc, local;
+    FILETIME fu, fl;
+    ULARGE_INTEGER u;
+    GetSystemTime(&utc);
+    utc.wHour = utc.wMinute = utc.wSecond = utc.wMilliseconds = 0;
+    if (!SystemTimeToFileTime(&utc, &fu)) return -1;
+    u.LowPart = fu.dwLowDateTime; u.HighPart = fu.dwHighDateTime;
+    u.QuadPart += 864000000000ull;   // the next midnight
+    fu.dwLowDateTime = u.LowPart; fu.dwHighDateTime = u.HighPart;
+    if (!FileTimeToLocalFileTime(&fu, &fl) || !FileTimeToSystemTime(&fl, &local)) return -1;
+    return local.wHour * 60 + local.wMinute;
+}
+
 // The server's state from a request's outcome: `ok` with its time, else why (err: "net" nothing reached, "quota" the
 // daily reads used up, anything else an answer that was none).
 static void server_seen(int ok, int ms, const char *err)
@@ -554,29 +581,29 @@ static void server_seen(int ok, int ms, const char *err)
     }
     s_inetState = ONLINE_NET_YES;   // (the server answered something: the way there works)
     s_srvBackAt = -1;
-    if (!strcmp(err, "quota"))
-    {
-        // Back at midnight UTC: that moment on this console's clock.
-        SYSTEMTIME utc, local;
-        FILETIME fu, fl;
-        GetSystemTime(&utc);
-        utc.wHour = utc.wMinute = utc.wSecond = utc.wMilliseconds = 0;
-        if (SystemTimeToFileTime(&utc, &fu))
-        {
-            ULARGE_INTEGER u;
-            u.LowPart = fu.dwLowDateTime; u.HighPart = fu.dwHighDateTime;
-            u.QuadPart += 864000000000ull;   // the next midnight
-            fu.dwLowDateTime = u.LowPart; fu.dwHighDateTime = u.HighPart;
-            if (FileTimeToLocalFileTime(&fu, &fl) && FileTimeToSystemTime(&fl, &local)) s_srvBackAt = local.wHour * 60 + local.wMinute;
-        }
-    }
+    if (!strcmp(err, "quota")) s_srvBackAt = midnight_utc_here();
     s_srvState = ONLINE_SRV_DOWN;
+}
+
+// The server's live part (rooms, the inbox, the lobby: its Durable Objects) refusing with HTTP 500 - their free daily
+// time used up (2026-11-28: the rest answered, "LIVE" shown, and no room opened). Set by the inbox's and the lobby's
+// connections, cleared when one opens.
+static volatile LONG s_liveDown;
+static void live_seen(NetWs *w)
+{
+    if (w) InterlockedExchange(&s_liveDown, 0);
+    else if (NetWsLastStatus() == 500 && !InterlockedExchange(&s_liveDown, 1)) H64_WARN("[online] the server's rooms and inbox refuse (HTTP 500): its daily limit");
 }
 
 int OnlineServerState(int *ms, int *backAt)
 {
     if (ms) *ms = s_srvMs;
     if (backAt) *backAt = s_srvBackAt;
+    if (s_liveDown && (s_srvState == ONLINE_SRV_OK || s_srvState == ONLINE_SRV_SLOW))
+    {
+        if (backAt) *backAt = midnight_utc_here();
+        return ONLINE_SRV_LIVE;
+    }
     return s_srvState;
 }
 
@@ -1067,6 +1094,7 @@ static DWORD WINAPI lobby_ws_thread(LPVOID)
         add(&q, "g", s_me.tag);
         add(&q, "t", s_me.token);
         w = NetWsOpen(s_me.server, ("/v1/lobbyws?" + q).c_str());
+        live_seen(w);
         // Not reached (an older server, or none): the reads go on; tried again later and later (up to two minutes).
         if (!w) { wait = wait < 60000 ? wait * 2 : 120000; continue; }
         H64_INFO("[online] lobby pushed (socket open)");
@@ -1298,6 +1326,7 @@ static DWORD WINAPI inbox_thread(LPVOID)
         add(&q, "g", s_me.tag);
         add(&q, "t", s_me.token);
         w = NetWsOpen(s_me.server, ("/v1/inbox?" + q).c_str());
+        live_seen(w);
         // Not reached, or refused at once: again later and later (up to two minutes).
         if (!w) { wait = wait < 60000 ? wait * 2 : 120000; continue; }
         openAt = GetTickCount();
@@ -1457,6 +1486,7 @@ static int user_row(const std::string &r, OnlineUser *u)
     copy(u->name, sizeof(u->name), field(r, 1).c_str());
     copy(u->country, sizeof(u->country), field(r, 2).c_str());
     u->avatar = atoi(field(r, 3).c_str()) % ONLINE_AVATARS;
+    own_avatar_seen(u->name, u->avatar);
     copy(u->status, sizeof(u->status), field(r, 4).c_str());
     u->inRoom = atoi(field(r, 5).c_str());
     u->ms = atoi(field(r, 6).c_str());
@@ -1567,6 +1597,8 @@ int OnlineChatSay(const char *text)
 static NetWs *s_room;
 static OnlineLobby s_lobby;
 static DWORD s_roomPingAt;          // the next ping to the server (its answer gives this console's time)
+static DWORD s_roomPingSent;        // when the last one went (0: answered): "ping\t0", the same every time, is answered by
+                                    // the server without waking the room (a timed one woke it every 2 s, the free plan's time)
 static int s_back;                  // the room was given back by the game (OnlineRoomBack)
 static int s_pongs;                 // the server's answers to this console's pings since the room opened
 static DWORD s_roomAt;              // when the room opened (its first pings every second)
@@ -1701,7 +1733,10 @@ static int room_line(char *line)
     {
         // This console's time to the server and back, told to it (the others see it beside its name).
         char line[24];
-        const int ms = (int)(GetTickCount() - (DWORD)strtoul(f[1].c_str(), NULL, 10));
+        // ("pong\t0": the time from when it went here; the tick a console sent before 3.6.6 is still read)
+        const int ms = f[1] == "0" ? (s_roomPingSent ? (int)(GetTickCount() - s_roomPingSent) : -1)
+                                   : (int)(GetTickCount() - (DWORD)strtoul(f[1].c_str(), NULL, 10));
+        s_roomPingSent = 0;
         // The first answer (the connection just made, the room just woken) is slow: not counted. Then a quicker
         // time is taken at once and a slower one slowly - a moment's delay does not show as the time.
         if (ms >= 0 && ms < 10000 && ++s_pongs > 1)
@@ -1772,8 +1807,8 @@ int OnlineRoomPoll(void)
             _snprintf(line, sizeof(line), "rtt\t%d", OnlineMyMs());
             NetWsSend(s_room, line, (int)strlen(line), 1);
         }
-        _snprintf(line, sizeof(line), "ping\t%u", (unsigned)GetTickCount());
-        NetWsSend(s_room, line, (int)strlen(line), 1);
+        NetWsSend(s_room, "ping\t0", 6, 1);
+        s_roomPingSent = GetTickCount();
         s_roomPingAt = GetTickCount() + (GetTickCount() - s_roomAt < 10000 ? 1000 : 2000);
     }
     while (s_room)

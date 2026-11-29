@@ -7350,6 +7350,20 @@ static int update_run(IDirect3DDevice9 *dev, const char *version)
     return 0;
 }
 
+// The new version installed: started in place of this one, after everything still running is stopped - the
+// background video (its thread drew into the menu's textures), the music, the log and the summary (main.cpp).
+static void preview_stop(IDirect3DDevice9 *dev);
+static void update_relaunch(IDirect3DDevice9 *dev)
+{
+    preview_stop(dev);
+    xb_audio_music_stop();
+    dev->Clear(0, NULL, D3DCLEAR_TARGET, 0, 1.0f, 0);
+    dev->Present(NULL, NULL, NULL, NULL);
+    dev->BlockUntilIdle();
+    AppBeforeRelaunch();
+    XLaunchNewImage("game:\\default.xex", 0);
+}
+
 // What is new in this version: NEWS_1..NEWS_COUNT (the menus' language), once after an update, in the ROM
 // list's card (news_card). Each release changes the NEWS_* texts (and NEWS_COUNT).
 #define NEWS_COUNT 5
@@ -8097,6 +8111,12 @@ static int server_words(char *title, size_t ts, char *line, size_t ls, D3DCOLOR 
         *dot = D3DCOLOR_ARGB(255, 240, 80, 95);
         _snprintf(title, ts - 1, "%s", Tr(T_SRV_DOWN));
         if (back >= 0) _snprintf(line, ls - 1, Tr(T_SRV_QUOTA_SUB), back / 60, back % 60);   // (else the title alone)
+        break;
+    case ONLINE_SRV_LIVE:
+        // It answers, but its rooms, inbox and lobby do not (its daily limit): back at midnight UTC.
+        *dot = D3DCOLOR_ARGB(255, 255, 190, 70);
+        _snprintf(title, ts - 1, "%s", Tr(T_SRV_LIVE));
+        if (back >= 0) _snprintf(line, ls - 1, Tr(T_SRV_LIVE_SUB), back / 60, back % 60);
         break;
     case ONLINE_SRV_NONET:
         _snprintf(title, ts - 1, "%s", Tr(T_SRV_NONET));
@@ -15739,11 +15759,7 @@ static void online_update(IDirect3DDevice9 *dev)
     if (!confirm_ask(dev, T_UPDATE_TITLE, T_UPDATE_ASK, T_FOOT_UPDATE)) return;
     views_clear(dev);   // the memory for the download
     ArtPause(1);
-    if (update_run(dev, version))
-    {
-        xb_audio_music_stop();
-        XLaunchNewImage("game:\\default.xex", 0);   // the new version
-    }
+    if (update_run(dev, version)) update_relaunch(dev);
     ArtPause(0);
     online_message(dev, Tr(T_ONLINE_UPDATE), Tr(T_UPDATE_FAILED));
 }
@@ -16834,9 +16850,20 @@ static void online_live_head(float x, float rx, float cy, int players, int rooms
 {
     char t[3][48];
     int k;
-    UiCircle(x + 8, cy, 6, ONLINE_GREEN);
-    UiRoundRing(x - 2, cy - 10, 20, 20, 10, 2.0f, UiAlpha(ONLINE_GREEN, 0.35f));
-    UiText(UI_BOLD, 13, x + 26, cy, ONLINE_GREEN, Tr(T_CAL_HEAD_LIVE), UI_LEFT);
+    if (OnlineServerState(NULL, NULL) == ONLINE_SRV_LIVE)
+    {
+        // The server's live part refusing (its daily limit): "PAUSED" in amber (the rooms' card says until when).
+        const D3DCOLOR amber = D3DCOLOR_ARGB(255, 255, 190, 70);
+        UiCircle(x + 8, cy, 6, amber);
+        UiRoundRing(x - 2, cy - 10, 20, 20, 10, 2.0f, UiAlpha(amber, 0.35f));
+        UiText(UI_BOLD, 13, x + 26, cy, amber, Tr(T_SRV_LIVE_HEAD), UI_LEFT);
+    }
+    else
+    {
+        UiCircle(x + 8, cy, 6, ONLINE_GREEN);
+        UiRoundRing(x - 2, cy - 10, 20, 20, 10, 2.0f, UiAlpha(ONLINE_GREEN, 0.35f));
+        UiText(UI_BOLD, 13, x + 26, cy, ONLINE_GREEN, Tr(T_CAL_HEAD_LIVE), UI_LEFT);
+    }
     if (players == 1) strncpy(t[0], Tr(T_ONLINE_PLAYERS_1), sizeof(t[0]) - 1);
     else _snprintf(t[0], sizeof(t[0]) - 1, Tr(T_ONLINE_PLAYERS_N), players);
     if (rooms == 1) strncpy(t[1], Tr(T_ONLINE_ROOMS_C_1), sizeof(t[1]) - 1);
@@ -17302,10 +17329,16 @@ static int online_play_run(IDirect3DDevice9 *dev)
             {
                 // None: the words and the button that makes one.
                 const float bh = 124, pw = UiTextWidth(UI_BOLD, 15, Tr(T_ONLINE_CREATE)) + 48;
-                char fit[120];
+                char fit[120], why[120];
+                int back = -1;
+                // The server's live part refusing (its daily limit): why there are none, and until when.
+                const int live = OnlineServerState(NULL, &back) == ONLINE_SRV_LIVE;
+                if (live) _snprintf(why, sizeof(why) - 1, Tr(T_SRV_LIVE_SUB), back >= 0 ? back / 60 : 0, back >= 0 ? back % 60 : 0);
+                else _snprintf(why, sizeof(why) - 1, "%s", Tr(T_ONLINE_ROOMS_NONE_SUB));
+                why[sizeof(why) - 1] = 0;
                 UiRoundRect(cx0, top0, cw0, bh, 16, D3DCOLOR_ARGB(18, 255, 255, 255), D3DCOLOR_ARGB(18, 255, 255, 255));
-                UiText(UI_BOLD, 19, cx0 + 22, top0 + 30, UI_COL_TEXT, Tr(T_ONLINE_ROOMS_NONE), UI_LEFT);
-                UiTextFit(UI_REGULAR, 14, cw0 - 44, Tr(T_ONLINE_ROOMS_NONE_SUB), fit, sizeof(fit));
+                UiText(UI_BOLD, 19, cx0 + 22, top0 + 30, live ? D3DCOLOR_ARGB(255, 255, 190, 70) : UI_COL_TEXT, Tr(live ? T_SRV_LIVE : T_ONLINE_ROOMS_NONE), UI_LEFT);
+                UiTextFit(UI_REGULAR, 14, cw0 - 44, why, fit, sizeof(fit));
                 UiText(UI_REGULAR, 14, cx0 + 22, top0 + 55, UI_COL_TEXT2, fit, UI_LEFT);
                 UiRoundRect(cx0 + 22, top0 + 76, pw, 32, 16, D3DCOLOR_ARGB(255, 50, 120, 230), D3DCOLOR_ARGB(255, 50, 120, 230));
                 UiCircle(cx0 + 22 + 18, top0 + 92, 10, D3DCOLOR_ARGB(255, 255, 255, 255));
@@ -19168,11 +19201,7 @@ static int online_hub(IDirect3DDevice9 *dev, Config *c)
                 {
                     views_clear(dev);   // the memory for the download
                     ArtPause(1);
-                    if (update_run(dev, version))
-                    {
-                        xb_audio_music_stop();
-                        XLaunchNewImage("game:\\default.xex", 0);   // the new version
-                    }
+                    if (update_run(dev, version)) update_relaunch(dev);
                     ArtPause(0);
                     online_message(dev, Tr(T_ONLINE_UPDATE), Tr(T_UPDATE_FAILED));
                 }
@@ -30293,11 +30322,7 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
                 newVersion[sizeof(newVersion) - 1] = 0;
                 views_clear(dev);   // the memory for the download
                 ArtPause(1);
-                if (update_run(dev, newVersion))
-                {
-                    xb_audio_music_stop();
-                    XLaunchNewImage("game:\\default.xex", 0);   // the new version
-                }
+                if (update_run(dev, newVersion)) update_relaunch(dev);
                 ArtPause(0);
                 lastSel = -1;   // the pictures again
                 _snprintf(msg, sizeof(msg) - 1, "%s", Tr(T_UPDATE_FAILED));

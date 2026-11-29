@@ -208,6 +208,7 @@ void MenuInGame(int on);
 void MenuOnlineGameName(const char *romPath, u32 crc1, u32 crc2, char *out, size_t size);   // online play's name of a game (a hack's with its version)
 int MenuTakeResume(void);   // main.cpp, as a game starts: the state slot to load (the main menu's "Continue"), once; 0 none   // main.cpp: a game runs (the right stick is the game's: no music volume or track then)
 void OnlineGameAvatar(float cx, float cy, float r, int avatar, const char *tag);   // between UiBegin and UiEnd
+void AppBeforeRelaunch(void);   // main.cpp: before XLaunchNewImage of the new version (the updater): the log and stats closed
 
 // ---- ROM browser ----
 // Lists game:\roms\ (.z64 .n64 .v64 .zip). Returns 1 with the chosen path, 0 when

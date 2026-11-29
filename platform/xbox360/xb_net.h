@@ -56,6 +56,7 @@ int NetResolve(const char *host, unsigned long *ipv4);
 // Messages are small (up to 1024 bytes sent, 4096 received).
 struct NetWs;
 NetWs *NetWsOpen(const char *host, const char *path);   // NULL when it could not be opened
+int NetWsLastStatus(void);   // the last NetWsOpen's answer: 101 opened, else its HTTP status (0: none)
 // One message (binary; `text`: a text one): 1 when sent, 0 when the connection is over.
 int NetWsSend(NetWs *w, const void *data, int len, int text = 0);
 // The next message into `buf` (at most `max` bytes of it): its length; 0 when none came within `ms`

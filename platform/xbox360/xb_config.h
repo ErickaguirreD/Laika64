@@ -153,6 +153,8 @@ struct Config
     int asyncGfx;       // asyncgfx=0: graphics tasks and presents on the CPU thread
     int netBlackhole;   // netblackhole=1: every connection goes to an address that never answers (a network that
                         // resolves names but reaches nothing, as a user's console did with 3.4)
+    int p2pDrop;        // p2pdrop=<port> (laika64dev.ini): online, that port's direct packets dropped here - a way that does
+                        // not open, to try the host as the bridge (main.cpp NetP2pSetup) with consoles that all reach each other
     int netChatShow;    // netchat=0: online, the others' messages not shown beside the game (the online window)
     int netPlayersShow; // netplayers=0: online, the players and their pings not shown down the right edge
     int parseWorker;    // parseworker=0: display lists parsed on the graphics worker too (no second worker)

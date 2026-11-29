@@ -13,7 +13,8 @@ from PIL import Image, ImageDraw, ImageSequence
 R = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
 X = os.path.join(R, 'platform', 'xbox360')
 S, N = 96, 40                     # frame size, frames kept
-CUSTOM = ['GOKUBLACK.gif']        # 1000: the first custom avatar (a test profile's)
+CUSTOM = ['GOKUBLACK.gif',        # 1000: the first custom avatar (a test profile's)
+          'doraditas.gif']       # 1001: DORADITAC2's
 
 
 def c_array(name, data, note):

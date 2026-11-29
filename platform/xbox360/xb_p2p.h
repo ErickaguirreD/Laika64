@@ -1,6 +1,6 @@
 // LAIKA 64 - online play: consoles talking directly (UDP), so a room's game does not need the server's relay.
 //
-// Each console opens a UDP socket, asks a STUN server (stun.cloudflare.com) the address the internet sees
+// Each console opens a UDP socket, asks two STUN servers (Cloudflare's and Google's) the address the internet sees
 // it at, and tells the others that one and its own on the local network through the room (main.cpp). Then
 // all send small probes to each other's addresses at once, which opens the way through most home routers
 // ("hole punching"); a way works when each side hears the other. Routers that change the port for every
@@ -32,6 +32,13 @@ void P2pSend(const void *msgs, int count);
 int P2pRecv(void *msg, int *port);
 // GetTickCount of the last packet from that port (0: never).
 u32 P2pLastHeard(int port);
+// The game's host passing another console's messages on to `toPort` (one that does not reach their sender): each
+// message's type keeps its sender's port in its high byte; the receiver gets them as from that port.
+void P2pRelay(int toPort, const void *msgs, int count);
+// The STUN servers gave different addresses (a router that maps each destination apart): 1.
+int P2pNatHard(void);
+// laika64dev.ini p2pdrop: that port's direct packets dropped (0: none) - to try the host as the bridge at home.
+void P2pSetDrop(int port);
 void P2pClose(void);
 
 #endif

@@ -937,6 +937,32 @@ static int s_rumbleLocal = 1;  // online: the controllers playing here - control
 // The menus set the motors themselves (a notice's pulse, Controls' test): what s_rumbleOut says was sent is not so
 // any more, and the next RumbleUpdate sends its level again. Without it a pulse cut short by a game starting kept the
 // pad vibrating until the game's own motor changed.
+// Before the updater starts the new version (XLaunchNewImage from the menus): what the way out to the dashboard
+// does at the end of main - the last summary sent, the log thread stopped and the log closed. The new version was
+// started with all of that still running and the log still open (a few users: a crash as it restarted, the update
+// itself in place - LAIKA started by hand was the new one).
+void AppBeforeRelaunch(void)
+{
+    H64_INFO("[update] starting the new version");
+    StatsWaitSent(3000);
+    if (s_logThread)
+    {
+        s_logQuit = 1;
+        WaitForSingleObject(s_logThread, 2000);
+        CloseHandle(s_logThread);
+        s_logThread = NULL;
+    }
+    LogFlush();
+    if (s_log)
+    {
+        FILE *f = s_log;
+        EnterCriticalSection(&s_logFileLock);
+        s_log = NULL;
+        fclose(f);
+        LeaveCriticalSection(&s_logFileLock);
+    }
+}
+
 void RumbleForget(void)
 {
     memset(s_rumbleOut, 0xFF, sizeof(s_rumbleOut));
@@ -1246,6 +1272,8 @@ static DWORD s_netPingAt;                   // the next ping (one a second, as t
 static int s_netP2p;                        // the game's messages go directly
 static int s_netP2pOpen;                    // the UDP socket is open (directly, or trying)
 static int s_netP2pOk[NET_PLAYERS + 1];     // per port: its verdict, the ports it reaches (+1; 0: not told yet)
+static int s_netBridge;                     // directly, the host (port 1) passing on the messages of consoles that do not
+                                            // reach each other (NetP2pSetup, NetBridgePass)
 static NetMsg s_netP2pHist[NET_P2P_REPEAT]; // the last input messages, the newest first
 static int s_netP2pHistN;
 static u32 s_netSentUpTo;                   // reads whose own input is sent: [0, s_netSentUpTo)
@@ -1288,6 +1316,9 @@ static DWORD s_netAliveAt;                  // the last time NetPump ran (0: not
 static DWORD s_netGraceAt;                  // when this console came back from standing still (0: never)
 static void NetText(char *line);
 static void NetP2pOff(int tell);
+#define NET_BRIDGE_BATCH 12   // messages in one packet the host passes on as the bridge (xb_p2p's P2P_MSGS)
+static int NetMutual(int a, int b);
+static void NetBridgePass(const NetMsg *m, int from, NetMsg (*out)[NET_BRIDGE_BATCH], int *outN);
 // The quick chat (BACK, online through a room): see NetQuickChatInput below.
 #define NET_BACK_MENU_MS 1200       // BACK held this long: the menu (online), not the quick chat
 #define NET_CHAT_SHOW_MS 14000      // a message stays this long beside the game
@@ -1599,12 +1630,19 @@ static void NetPump(int ms)
     {
         NetMsg m;
         int port, p;
+        static NetMsg pass[NET_PLAYERS + 1][NET_BRIDGE_BATCH];   // the host as the bridge: what goes on to each console
+        int passN[NET_PLAYERS + 1] = { 0 };
+        const int hub = s_netP2p && s_netBridge && s_netPort == 1;
         while (s_netMode > 0 && P2pRecv(&m, &port))
         {
             m.type = (m.type & 0xFFFFFFu) | ((u32)port << 24);
             s_netLastRecv = GetTickCount();
+            if (hub) NetBridgePass(&m, port, pass, passN);
             if (!NetMessage(&m)) return;
         }
+        if (hub)
+            for (p = 2; p <= s_netPlayers; p++)
+                if (passN[p]) P2pRelay(p, pass[p], passN[p]);
         if (s_netMode > 0 && s_netP2p)
         {
             // A console the room already said left (s_netByeHeld) and now quiet directly too: it left.
@@ -2099,6 +2137,29 @@ static int NetRecvWait(NetMsg *m, DWORD ms)
     return got == (int)sizeof(*m);
 }
 
+// Two consoles (their first ports) reach each other both ways, by their verdicts (NetP2pSetup).
+static int NetMutual(int a, int b)
+{
+    if (a < 1 || b < 1 || a > NET_PLAYERS || b > NET_PLAYERS || !s_netP2pOk[a] || !s_netP2pOk[b]) return 0;
+    return (((s_netP2pOk[a] - 1) >> b) & 1) && (((s_netP2pOk[b] - 1) >> a) & 1);
+}
+
+// The host, playing as the bridge: a message of `from`'s (its type's high byte that port) kept to pass on to each console
+// that does not reach `from` - its inputs, state checks, its menu, its leaving and its pings (a console waiting for another
+// sends only those: without them the others took it as gone in 4 s; the pongs stay on their own way).
+static void NetBridgePass(const NetMsg *m, int from, NetMsg (*out)[NET_BRIDGE_BATCH], int *outN)
+{
+    const u32 kind = NET_KIND(m->type);
+    int q;
+    if (kind != NM_INPUT && kind != NM_INPUT2 && kind != NM_HASH && kind != NM_BYE && kind != NM_STATUS && kind != NM_PING) return;
+    for (q = 2; q <= s_netPlayers; q++)
+    {
+        if (!NET_CONSOLE(q) || q == from || NetMutual(from, q)) continue;
+        out[q][outN[q]++] = *m;
+        if (outN[q] == NET_BRIDGE_BATCH) { P2pRelay(q, out[q], outN[q]); outN[q] = 0; }
+    }
+}
+
 // Back to the room's relay (a direct way went quiet, or another console said so): this console's last inputs
 // sent again there (the others may have missed them on the way that failed; an input sent twice changes nothing).
 static void NetP2pOff(int tell)
@@ -2106,6 +2167,7 @@ static void NetP2pOff(int tell)
     u32 r;
     int k;
     s_netP2p = 0;
+    s_netBridge = 0;
     s_netBaseVi = NET_DELAY_RELAY;   // the room's delay from the next count (the server's way is longer)
     s_netP2pOffAt = GetTickCount();  // the probes go on: NetPump takes the direct way again when it works
     s_netP2pGoodAt = 0;
@@ -2131,6 +2193,7 @@ static void NetP2pSetup(u32 token)
     DWORD t0;
     memset(s_netP2pOk, 0, sizeof(s_netP2pOk));
     s_netP2p = 0;
+    s_netBridge = 0;
     s_netP2pHistN = 0;
     s_netP2pOffAt = s_netP2pGoodAt = 0;
     s_netP2pOpen = P2pOpen(token, s_netPort, cand, sizeof(cand));
@@ -2169,6 +2232,23 @@ static void NetP2pSetup(u32 token)
         s_netRelayPingAt = GetTickCount() + NET_ROOM_PING_MS;
         s_netRoomHeardAt = GetTickCount();
         return;
+    }
+    if (s_netP2pOpen)
+    {
+        // Not every console reaches every other, but each reaches the host (port 1) both ways: the host passes on the
+        // messages of those that do not reach each other (NetBridgePass) and the game goes on without the server's relay
+        // (one more step, still shorter than the server's way). The same verdicts everywhere: the same choice.
+        int bridge = s_netP2pOk[1] != 0;
+        for (p = 2; p <= s_netPlayers && bridge; p++)
+            if (NET_CONSOLE(p) && !NetMutual(1, p)) bridge = 0;
+        if (bridge)
+        {
+            s_netP2p = s_netBridge = 1;
+            s_netRelayPingAt = GetTickCount() + NET_ROOM_PING_MS;
+            s_netRoomHeardAt = GetTickCount();
+            H64_INFO("[net] direct: through the host (port 1 passes on what the others do not reach)%s", P2pNatHard() ? "; this console's router is hard" : "");
+            return;
+        }
     }
     // Not every way works: the room for everyone (a console that decided otherwise is told).
     NetWsSend(s_netWs, "p2p\toff", 7, 1);
@@ -2304,7 +2384,7 @@ static void NetConnect(H64System *sys, const Config *c)
     {
         char t[128];
         _snprintf(t, sizeof(t) - 1, "EN LINEA: jugador %d de %d, retraso %u, %s", s_netPort, s_netPlayers, s_netDelay,
-                  s_netP2p ? "conexion directa" : relay ? "por el servidor" : "directo (prueba)");
+                  s_netBridge ? "conexion directa (por el anfitrion)" : s_netP2p ? "conexion directa" : relay ? "por el servidor" : "directo (prueba)");
         t[sizeof(t) - 1] = 0;
         NetOsd(t, 9000);
     }
@@ -5377,6 +5457,7 @@ int __cdecl main()
     // with the display list parser; checks of the 2 s stalls).
     if (s_logThread && cfg.logCpu >= 0 && cfg.logCpu <= 5 && cfg.logCpu != 5) XSetThreadProcessor(s_logThread, (DWORD)cfg.logCpu);
     NetSetBlackhole(cfg.netBlackhole);
+    P2pSetDrop(cfg.p2pDrop);
     if (cfg.xenia || !cfg.fpuFlags) h64_fenv_disable_host_flags();
     s_jitNoFpu = !cfg.jitFpu;
     s_noRegCache = !cfg.regCache;

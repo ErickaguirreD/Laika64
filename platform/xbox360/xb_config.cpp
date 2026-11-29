@@ -185,6 +185,7 @@ void ConfigDefaults(Config *c)
     c->stretch = 1;   // "16:9 by software" (the wider 3D) off: the 4:3 picture stretched, no graphics errors
     c->asyncGfx = 1;
     c->netBlackhole = 0;
+    c->p2pDrop = 0;
     c->netChatShow = 1;
     c->netPlayersShow = 1;
     c->parseWorker = 1;
@@ -258,6 +259,7 @@ int ConfigParseFile(Config *c, const char *path)
         if (!strcmp(line, "res169")) c->res169 = atoi(eq + 1);
         if (!strcmp(line, "reswide")) c->resWide = atoi(eq + 1) != 0;
         if (!strcmp(line, "netblackhole")) c->netBlackhole = atoi(eq + 1);   // (out of the long chain below: VS2010's nesting limit)
+        if (!strcmp(line, "p2pdrop")) c->p2pDrop = atoi(eq + 1);
         if (!strcmp(line, "netchat")) c->netChatShow = atoi(eq + 1) != 0;
         if (!strcmp(line, "netplayers")) c->netPlayersShow = atoi(eq + 1) != 0;
         if (!strcmp(line, "resolution"))
