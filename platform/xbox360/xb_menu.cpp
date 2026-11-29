@@ -10892,6 +10892,32 @@ void HiresSetFolder(const char *folder)
     hd_forget();   // another folder of texture folders
 }
 
+// The HD pack an online game uses, the same on every console: Smash Remix's is Smash Remix Ultimate 480p, Mario
+// Kart 64's MK64 Reloaded, any other game's the first of the catalog's for it. 1 when the game has one, its title
+// and author, its .hts file name (as installed) and whether this console has it.
+int MenuOnlineHdPack(const char *romName, const char **title, const char **author, char *file, size_t fileSize, int *installed)
+{
+    static const char *const prefer[][2] = { { "SMASH REMIX", "Smash Remix Ultimate 480p" }, { "MARIOKART64", "MK64 Reloaded" } };
+    const HiresPackEntry *e = NULL;
+    char folder[64], path[320];
+    int i, k;
+    *installed = 0;
+    for (k = 0; !e && k < (int)(sizeof(prefer) / sizeof(prefer[0])); k++)
+        if (!strcmp(romName, prefer[k][0]))
+            for (i = 0; i < HiresPackCountFor(romName); i++)
+                if (!strcmp(HiresPackGet(romName, i)->title, prefer[k][1])) { e = HiresPackGet(romName, i); break; }
+    if (!e && HiresPackCountFor(romName) > 0) e = HiresPackGet(romName, 0);
+    if (!e) return 0;
+    if (title) *title = e->title;
+    if (author) *author = e->author;
+    HiresPackFileName(e, file, fileSize);
+    HiresFolderName(romName, folder, sizeof(folder));
+    _snprintf(path, sizeof(path) - 1, "%s\\%s\\%s", s_hiresDir, folder, file);
+    path[sizeof(path) - 1] = 0;
+    *installed = GetFileAttributesA(path) != (DWORD)-1;
+    return 1;
+}
+
 // The folder of pack k of those HiresScanPacks found (the game's).
 static void hires_pack_dir(int k, char *dir, size_t size)
 {
@@ -14439,12 +14465,100 @@ static const char *online_error_text_of(const char *e)
     if (!strcmp(e, "old")) return Tr(T_ONLINE_OLD);
     if (!strcmp(e, "password")) return Tr(T_ONLINE_PASSWORD_WRONG);
     if (!strcmp(e, "kicked")) return Tr(T_ONLINE_KICKED);
+    if (!strcmp(e, "lan")) return Tr(T_ROOM_LAN_TITLE);
     return Tr(T_ONLINE_NO_SERVER);
 }
 
 static const char *online_error_text(void)
 {
     return online_error_text_of(OnlineError());
+}
+
+// An Ethernet plug about s high, its top left at (x, y): a room for consoles on a cable only.
+static void online_plug(float x, float y, float s, D3DCOLOR c)
+{
+    UiRoundRect(x, y + s * 0.2f, s * 0.72f, s * 0.55f, s * 0.1f, c, c);
+    UiRect(x + s * 0.18f, y, s * 0.36f, s * 0.2f, c);
+    UiRect(x + s * 0.3f, y + s * 0.75f, s * 0.12f, s * 0.25f, c);
+}
+
+// The Wi-Fi sign about s wide, its bottom at (cx, by): three arcs and a dot.
+static void online_wifi(float cx, float by, float s, D3DCOLOR c)
+{
+    int k, j;
+    for (k = 1; k <= 3; k++)
+    {
+        const float r = s * 0.5f * k / 3.0f;
+        for (j = 0; j < 6; j++)
+        {
+            const float a0 = 3.14159f * (1.25f + 0.5f * j / 6.0f), a1 = 3.14159f * (1.25f + 0.5f * (j + 1) / 6.0f);
+            UiLine(cx + r * cosf(a0), by + r * sinf(a0), cx + r * cosf(a1), by + r * sinf(a1), 2.5f, c);
+        }
+    }
+    UiCircle(cx, by - 1, 2.5f, c);
+}
+
+// "Cable only" (green, the plug first), right-aligned at rx: a room a Wi-Fi console cannot enter. Its width.
+static float online_lan_tag(float rx, float cy)
+{
+    const char *t = Tr(T_ROOM_LAN_TAG);
+    const float w = UiTextWidth(UI_BOLD, 12, t) + 34;
+    UiRoundRect(rx - w, cy - 10, w, 20, 10, UiAlpha(ONLINE_GREEN, 0.22f), UiAlpha(ONLINE_GREEN, 0.22f));
+    UiRoundRing(rx - w, cy - 10, w, 20, 10, 1.0f, UiAlpha(ONLINE_GREEN, 0.8f));
+    online_plug(rx - w + 9, cy - 7, 14, ONLINE_GREEN);
+    UiText(UI_BOLD, 12, rx - w + 24, cy, ONLINE_GREEN, t, UI_LEFT);
+    return w;
+}
+
+// A room this console may enter as to its connection: not one for cable only while it is on Wi-Fi.
+static int online_lan_ok(const OnlineRoomInfo *rm)
+{
+    return !rm->lan || OnlineMyConn() == ONLINE_CONN_CABLE;
+}
+
+// A Wi-Fi console at a room for cable only: why it cannot enter (over the dimmed screen), A or B closes it.
+static void online_lan_refused(IDirect3DDevice9 *dev)
+{
+    const D3DCOLOR gold = D3DCOLOR_ARGB(255, 255, 196, 70);
+    UiInput in;
+    xb_audio_ui_sound(XB_SFX_ERROR);
+    UiInputInit(&in);
+    for (;;)
+    {
+        const float mx = UI_WIDTH * 0.5f, pw = 640, ph = 240, px = mx - pw * 0.5f, py = UI_HEIGHT * 0.5f - ph * 0.5f;
+        const WORD down = UiInputPoll(&in);
+        float bw;
+        if (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)) { xb_audio_ui_sound(XB_SFX_BACK); return; }
+        dev->Clear(0, NULL, D3DCLEAR_TARGET, UI_COL_BG_BOTTOM, 1.0f, 0);
+        online_begin(dev, __FUNCTION__);
+        UiBackdrop();
+        browser_effect();
+        UiRect(0, 0, UI_WIDTH, UI_HEIGHT, UI_COL_DIM);
+        UiShadow(px, py, pw, ph, 22, 18, UiAlpha(gold, 0.3f));
+        UiRoundRect(px, py, pw, ph, 22, D3DCOLOR_ARGB(245, 16, 16, 30), D3DCOLOR_ARGB(245, 16, 16, 30));
+        UiRoundRing(px, py, pw, ph, 22, 2.0f, UiAlpha(gold, 0.8f));
+        // the plug, the Wi-Fi sign struck out
+        online_plug(mx - 28, py + 30, 24, gold);
+        online_wifi(mx + 16, py + 54, 26, UI_COL_TEXT3);
+        UiLine(mx, py + 30, mx + 32, py + 58, 3.0f, D3DCOLOR_ARGB(255, 235, 70, 80));
+        UiText(UI_BOLD, 22, mx, py + 96, UI_COL_TEXT, Tr(T_ROOM_LAN_TITLE), UI_CENTER);
+        UiText(UI_REGULAR, 16, mx, py + 132, UI_COL_TEXT2, Tr(T_ROOM_LAN_TEXT1), UI_CENTER);
+        UiText(UI_REGULAR, 16, mx, py + 158, UI_COL_TEXT2, Tr(T_ROOM_LAN_TEXT2), UI_CENTER);
+        bw = 30 + UiTextWidth(UI_REGULAR, 16, Tr(T_ROOM_LAN_OK));
+        UiCircle(mx - bw * 0.5f + 11, py + 204, 11, ONLINE_GREEN);
+        UiText(UI_BOLD, 13, mx - bw * 0.5f + 11, py + 204, D3DCOLOR_ARGB(255, 255, 255, 255), "A", UI_CENTER);
+        UiText(UI_REGULAR, 16, mx - bw * 0.5f + 30, py + 204, UI_COL_TEXT2, Tr(T_ROOM_LAN_OK), UI_LEFT);
+        online_end();
+        UiPresent(dev);
+    }
+}
+
+// Before entering a room from a list: 1 (said why) when it is for cable only and this console is on Wi-Fi.
+static int online_lan_blocks(IDirect3DDevice9 *dev, const OnlineRoomInfo *rm)
+{
+    if (online_lan_ok(rm)) return 0;
+    online_lan_refused(dev);
+    return 1;
 }
 
 static void online_time(int minutes, char *out, size_t size)
@@ -15523,7 +15637,7 @@ static int online_players(IDirect3DDevice9 *dev, int start, int rankOnly)
                 {
                     // Into the friend's room (its password asked when it has one).
                     char pass[ONLINE_ROOM_PASS + 1] = "";
-                    if (!rooms[room].locked || online_keyboard(dev, rooms[room].name, Tr(T_ONLINE_PASSWORD_ASK), pass, 1, ONLINE_ROOM_PASS, KBD_NAME))
+                    if (!online_lan_blocks(dev, &rooms[room]) && (!rooms[room].locked || online_keyboard(dev, rooms[room].name, Tr(T_ONLINE_PASSWORD_ASK), pass, 1, ONLINE_ROOM_PASS, KBD_NAME)))
                     {
                         online_busy(dev, Tr(T_ONLINE_PLAY), T_ONLINE_CONNECTING);
                         if (OnlineRoomJoin(rooms[room].code, pass)) { if (online_lobby(dev, std::string())) return 1; }
@@ -16214,6 +16328,11 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
     int typing = 0, ready = 0;                    // X: the keyboard open; Y: this console's players ready
     DWORD scrollAt = 0;
     char coverKey[16] = "";                       // the game's box art (the countdown shows it)
+    // The game's online HD pack (MenuOnlineHdPack): looked for once the ROM is known, whether this console has it told
+    // to the room; when every console has it the game uses it.
+    int hdKnown = 0, hdHas = 0, hdHave = 0;
+    const char *hdTitle = "", *hdAuthor = "";
+    char hdFile[64];
     kbd_init(&kb, text, 1, 80, KBD_CHAT);
     UiInputInit(&in);
     for (;;)
@@ -16241,6 +16360,18 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
             OnlineRoomLeave("nogame");
             online_message(dev, Tr(T_ONLINE_PLAY), Tr(T_ONLINE_NO_GAME));
             return 0;
+        }
+        if (!hdKnown && !file.empty())
+        {
+            H64Rom hr;
+            hdKnown = 1;
+            if (read_header(file.c_str(), &hr))
+            {
+                hdHas = MenuOnlineHdPack(hr.name, &hdTitle, &hdAuthor, hdFile, sizeof(hdFile), &hdHave);
+                h64_rom_free(&hr);
+            }
+            OnlineRoomHd(hdHas && hdHave);
+            if (hdHas) H64_INFO("[online] room: HD pack %s %s", hdFile, hdHave ? "here" : "not here");
         }
         if (r == 2)
         {
@@ -16364,6 +16495,7 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
             UiRoundRect(nx, y - 54, pw, 26, 13, full ? D3DCOLOR_ARGB(60, 235, 70, 80) : D3DCOLOR_ARGB(60, 80, 210, 120), full ? D3DCOLOR_ARGB(60, 235, 70, 80) : D3DCOLOR_ARGB(60, 80, 210, 120));
             UiRoundRing(nx, y - 54, pw, 26, 13, 1.5f, full ? D3DCOLOR_ARGB(220, 235, 70, 80) : ONLINE_GREEN);
             UiText(UI_BOLD, 14, nx + pw * 0.5f, y - 41, full ? D3DCOLOR_ARGB(255, 240, 100, 110) : ONLINE_GREEN, t, UI_CENTER);
+            if (lb->lan) online_lan_tag(nx + pw + 10 + UiTextWidth(UI_BOLD, 12, Tr(T_ROOM_LAN_TAG)) + 34, y - 41);   // "Cable only"
         }
         {
         // The seats: a card each in its controller's colour (P1 blue, P2 red, P3 yellow, P4 green), the consoles in the
@@ -16424,6 +16556,15 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
                 UiRect(qx, qy + 10, 22, 4, ink);
             }
             if (me) UiText(UI_BOLD, 13, sx + cw - (k == 0 ? 46 : 14), sy + 17, ink, Tr(T_ROOM_YOU), UI_RIGHT);
+            if (hdHas && !sub)
+            {
+                // "HD" in the band's middle: green when that console has the game's online pack, red when not.
+                const int has = k == lb->mine ? hdHave : lb->hd[k];
+                const D3DCOLOR hc = has ? ONLINE_GREEN : D3DCOLOR_ARGB(255, 240, 100, 110);
+                UiRoundRect(mx - 22, sy + 8, 44, 18, 9, D3DCOLOR_ARGB(210, 12, 14, 26), D3DCOLOR_ARGB(210, 12, 14, 26));
+                UiRoundRing(mx - 22, sy + 8, 44, 18, 9, 1.0f, hc);
+                UiText(UI_BOLD, 12, mx, sy + 17, hc, "HD", UI_CENTER);
+            }
             if (sub)
             {
                 // A local player of console k: the controller, "Local player", whose console.
@@ -16480,6 +16621,38 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
             UiRoundRing(x + 20, lowY, leftW - 40, 50, 18, can ? 2.0f : 1.0f, can ? ONLINE_GREEN : D3DCOLOR_ARGB(50, 255, 255, 255));
             UiText(UI_BOLD, 19, cx, lowY + 25, can ? UI_COL_TEXT : UI_COL_TEXT2,
                    Tr(!host ? T_ONLINE_WAIT_HOST : lb->count < 2 ? T_ONLINE_NEED_TWO : readyN < people ? T_ROOM_START_WAIT : T_ROOM_START), UI_CENTER);
+            if (hdHas)
+            {
+                // The game's online HD pack: its name; every console has it (green: used), or who has not (amber: the
+                // game without it) - this console told where to get it.
+                const float hy = lowY + 64, hh = hdHave ? 58.0f : 84.0f;
+                int haveN = 0, j, missing = -1;
+                for (j = 0; j < lb->count; j++)
+                {
+                    if (j == lb->mine ? hdHave : lb->hd[j]) haveN++;
+                    else if (missing < 0) missing = j;
+                }
+                {
+                    const int all = lb->count > 0 && haveN == lb->count;
+                    const D3DCOLOR hc = all ? ONLINE_GREEN : D3DCOLOR_ARGB(255, 255, 196, 70);
+                    float tw;
+                    UiRoundRect(x + 20, hy, leftW - 40, hh, 16, D3DCOLOR_ARGB(225, 12, 14, 28), D3DCOLOR_ARGB(225, 12, 14, 28));
+                    UiRoundRing(x + 20, hy, leftW - 40, hh, 16, 2.0f, UiAlpha(hc, 0.8f));
+                    UiText(UI_BOLD, 13, x + 38, hy + 17, UI_COL_TEXT2, Tr(T_ROOM_HD_LABEL), UI_LEFT);
+                    tw = UiText(UI_BOLD, 17, x + 38, hy + 39, UI_COL_TEXT, hdTitle, UI_LEFT);
+                    if (hdAuthor[0])
+                    {
+                        _snprintf(t, sizeof(t) - 1, Tr(T_ROOM_HD_BY), hdAuthor);
+                        t[sizeof(t) - 1] = 0;
+                        UiText(UI_REGULAR, 13, x + 48 + tw, hy + 40, UI_COL_TEXT3, t, UI_LEFT);
+                    }
+                    if (all) strncpy(t, Tr(T_ROOM_HD_ALL), sizeof(t) - 1);
+                    else _snprintf(t, sizeof(t) - 1, Tr(T_ROOM_HD_MISSING), haveN, lb->count, missing >= 0 ? lb->tag[missing] : "");
+                    t[sizeof(t) - 1] = 0;
+                    UiText(UI_BOLD, 14, x + leftW - 38, hy + 29, hc, t, UI_RIGHT);
+                    if (!hdHave) UiText(UI_REGULAR, 14, x + 38, hy + 66, D3DCOLOR_ARGB(255, 255, 196, 70), Tr(T_ROOM_HD_GET), UI_LEFT);
+                }
+            }
         }
         else
         {
@@ -16589,7 +16762,7 @@ static int online_create(IDirect3DDevice9 *dev, std::string *file, const char *p
     H64Rom rom;
     unsigned code = 0;
     u32 crc1, crc2;
-    int v, max = ONLINE_ROOM_PLAYERS;
+    int v, max = ONLINE_ROOM_PLAYERS, lan;
     char art[16];
     _snprintf(name, sizeof(name) - 1, Tr(T_ONLINE_ROOM_DEFAULT), OnlineMe()->tag);
     name[sizeof(name) - 1] = 0;
@@ -16599,6 +16772,12 @@ static int online_create(IDirect3DDevice9 *dev, std::string *file, const char *p
     v = ChoiceScreen(dev, Tr(T_ONLINE_CREATE), Tr(T_ONLINE_MODE_TEXT), labels, 2, 0, Tr(T_FOOT_ONLINE), 1);
     if (v < 0) return 0;
     if (v == 1 && !online_keyboard(dev, Tr(T_ONLINE_PASSWORD), Tr(T_ONLINE_PASSWORD_HINT), pass, 3, ONLINE_ROOM_PASS, KBD_NAME)) return 0;
+    // Who may come as to the connection: anyone (as before), or consoles on a cable only (the delay lower and steadier).
+    labels[0] = Tr(T_ROOM_CONN_ANY);
+    labels[1] = Tr(T_ROOM_CONN_LAN);
+    lan = ChoiceScreen(dev, Tr(T_ONLINE_CREATE), Tr(T_ROOM_CONN_TEXT), labels, 2, 0, Tr(T_FOOT_ONLINE), 1);
+    if (lan < 0) return 0;
+    if (lan == 1 && OnlineMyConn() != ONLINE_CONN_CABLE) { online_lan_refused(dev); return 0; }   // its own host on Wi-Fi
     // The game (not one for a single player), then how many the room is for - as many as the game takes at
     // most: the room takes no more, and the host may start with two or more.
     if (preset)
@@ -16637,7 +16816,7 @@ static int online_create(IDirect3DDevice9 *dev, std::string *file, const char *p
     }
     online_busy(dev, Tr(T_ONLINE_CREATE), T_ONLINE_CONNECTING);
     if (!ArtKeyOf(g.file.c_str(), art)) art[0] = 0;   // its box art's key: the others see its cover beside the room
-    if (!OnlineRoomCreate(name, pass, g.shown.c_str(), crc1, crc2, art, max, &code)) { online_message(dev, Tr(T_ONLINE_CREATE), online_error_text()); return 0; }
+    if (!OnlineRoomCreate(name, pass, g.shown.c_str(), crc1, crc2, art, max, lan == 1, &code)) { online_message(dev, Tr(T_ONLINE_CREATE), online_error_text()); return 0; }
     *file = g.file;
     return 1;
 }
@@ -16802,6 +16981,7 @@ static void online_room_card(IDirect3DDevice9 *dev, const OnlineRoomInfo *rm, fl
     online_ping_bars(right - 18, y + 24, 14, ms);
     online_room_tag(right, y + 100, Tr(full ? T_ONLINE_ROOM_FULLTAG : rm->locked ? T_ONLINE_ROOM_LOCKED : T_ONLINE_ROOM_FREE),
                     full ? UI_COL_TEXT3 : rm->locked ? ONLINE_GOLD : ONLINE_GREEN);
+    if (rm->lan) online_lan_tag(right - UiTextWidth(UI_BOLD, 12, Tr(full ? T_ONLINE_ROOM_FULLTAG : rm->locked ? T_ONLINE_ROOM_LOCKED : T_ONLINE_ROOM_FREE)) - 26, y + 100);
     if (sel && !full) online_a_hint(right, y + 70, Tr(T_ONLINE_JOIN));
 }
 
@@ -16927,6 +17107,7 @@ static void online_room_mini(IDirect3DDevice9 *dev, const OnlineRoomInfo *rm, fl
     UiText(UI_BOLD, 12, tx + rm->max * 18 + 2, y + 65, full ? UI_COL_TEXT3 : UI_COL_TEXT, t, UI_LEFT);
     online_room_tag(x + w - 10, y + 65, Tr(full ? T_ONLINE_ROOM_FULLTAG : rm->locked ? T_ONLINE_ROOM_LOCKED : T_ONLINE_ROOM_FREE),
                     full ? UI_COL_TEXT3 : rm->locked ? ONLINE_GOLD : ONLINE_GREEN);
+    if (rm->lan) online_lan_tag(x + w - 10 - UiTextWidth(UI_BOLD, 12, Tr(full ? T_ONLINE_ROOM_FULLTAG : rm->locked ? T_ONLINE_ROOM_LOCKED : T_ONLINE_ROOM_FREE)) - 26, y + 65);
 }
 
 // Play online's menu: a game being played as a small row (44 high): its box, name, who, its time going on.
@@ -17276,7 +17457,7 @@ static int online_play_run(IDirect3DDevice9 *dev)
                 char pass[ONLINE_ROOM_PASS + 1] = "";
                 xb_audio_ui_sound(XB_SFX_SELECT);
                 if (rooms[sel].players >= rooms[sel].max) online_message(dev, Tr(T_ONLINE_PLAY), Tr(T_ONLINE_ROOM_FULL));
-                else if (!rooms[sel].locked || online_keyboard(dev, rooms[sel].name, Tr(T_ONLINE_PASSWORD_ASK), pass, 1, ONLINE_ROOM_PASS, KBD_NAME))
+                else if (!online_lan_blocks(dev, &rooms[sel]) && (!rooms[sel].locked || online_keyboard(dev, rooms[sel].name, Tr(T_ONLINE_PASSWORD_ASK), pass, 1, ONLINE_ROOM_PASS, KBD_NAME)))
                 {
                     online_busy(dev, Tr(T_ONLINE_PLAY), T_ONLINE_CONNECTING);
                     if (OnlineRoomJoin(rooms[sel].code, pass)) { OnlineLobbyWatch(0, 0); return online_lobby(dev, std::string()); }
@@ -17827,7 +18008,7 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
                 char pass[ONLINE_ROOM_PASS + 1] = "";
                 xb_audio_ui_sound(XB_SFX_SELECT);
                 conv_join();
-                if (!rooms[room].locked || online_keyboard(dev, rooms[room].name, Tr(T_ONLINE_PASSWORD_ASK), pass, 1, ONLINE_ROOM_PASS, KBD_NAME))
+                if (!online_lan_blocks(dev, &rooms[room]) && (!rooms[room].locked || online_keyboard(dev, rooms[room].name, Tr(T_ONLINE_PASSWORD_ASK), pass, 1, ONLINE_ROOM_PASS, KBD_NAME)))
                 {
                     online_busy(dev, Tr(T_ONLINE_PLAY), T_ONLINE_CONNECTING);
                     if (OnlineRoomJoin(rooms[room].code, pass)) { if (online_lobby(dev, std::string())) return 1; }
@@ -19413,9 +19594,9 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                 // not known to be missing); none: a room of one's own, if wanted.
                 int pick = -1;
                 for (k = 0; pick < 0 && k < (int)rooms.size(); k++)
-                    if (!rooms[k].locked && rooms[k].players < rooms[k].max && online_have_game(&rooms[k]) == 1) pick = k;
+                    if (!rooms[k].locked && rooms[k].players < rooms[k].max && online_lan_ok(&rooms[k]) && online_have_game(&rooms[k]) == 1) pick = k;
                 for (k = 0; pick < 0 && k < (int)rooms.size(); k++)
-                    if (!rooms[k].locked && rooms[k].players < rooms[k].max && online_have_game(&rooms[k]) < 0) pick = k;
+                    if (!rooms[k].locked && rooms[k].players < rooms[k].max && online_lan_ok(&rooms[k]) && online_have_game(&rooms[k]) < 0) pick = k;
                 if (pick >= 0)
                 {
                     online_busy(dev, Tr(T_ONLINE_QUICK), T_ONLINE_CONNECTING);

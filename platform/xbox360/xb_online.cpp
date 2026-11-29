@@ -17,9 +17,9 @@
 #define ONLINE_SERVER "laika64.laikaemu.workers.dev"   // LAIKA 64's own (online.txt's server= names another)
 #define ONLINE_ANSWER_MS 8000
 #define ONLINE_PING_MS 90000        // the server calls a player online for 5 minutes after one (the news come with it)
-#define ONLINE_PROTO 6              // the rooms' (the server's PROTOCOLS): 3 has their size and "back" to the lobby, 4 each
+#define ONLINE_PROTO 7              // the rooms' (the server's PROTOCOLS): 3 has their size and "back" to the lobby, 4 each
                                     // player's country and connection, 5 two or three playing on one console, 6 "left"
-                                    // lines (who went and why)
+                                    // lines (who went and why), 7 whether each console has the game's HD pack
 
 static OnlineProfile s_me;
 static char s_file[96];             // <drive>:\config\online.txt
@@ -1280,6 +1280,9 @@ static DWORD WINAPI online_thread(LPVOID)
             ok = request_me("ping", q, &rows, err);
             server_seen(ok, (int)(GetTickCount() - t0), err);
             if (ok && !room && !status[0] && s_inboxRtt) s_myMs = s_inboxRtt;   // (not the request's: its handshake counted)
+            // No inbox (its socket did not open) or a game started before it measured: the ping's own connection
+            // took one trip there and back - better than no time at all (no signal bars shown for that player).
+            else if (ok && !room && (!status[0] || !s_myMs) && NetHostConnectMs()) s_myMs = NetHostConnectMs();
             if (ok)
             {
                 strcpy(sent, status);
@@ -1361,6 +1364,7 @@ void OnlineInit(const char *drive)
     _snprintf(s_file, sizeof(s_file) - 1, "%s:\\config\\online.txt", drive);
     profile_read();
     H64_INFO("[online] server %s, gamertag %s", s_me.server, OnlineRegistered() ? s_me.tag : "(none)");
+    NetTimeHost(s_me.server);
     InitializeCriticalSection(&s_lock);
     // A big stack for the TLS handshake; hardware thread 3, away from the CPU (0) and graphics (2, 5)
     // threads, as the update check.
@@ -1539,6 +1543,7 @@ static void lobby_parse(const std::vector<std::string> &rows, std::vector<Online
             m.hostMs = atoi(field(r, 9).c_str());
             copy(m.art, sizeof(m.art), field(r, 10).c_str());
             m.hasCrc = sscanf(field(r, 11).c_str(), "%8x %8x", &m.crc1, &m.crc2) == 2;   // "CRC1 CRC2" (newer servers)
+            m.lan = field(r, 12) == "1";
             if (!m.name[0]) copy(m.name, sizeof(m.name), m.host);
             if (m.code) rooms->push_back(m);
         }
@@ -1624,6 +1629,8 @@ void OnlineRoomClose(void)
     s_lobby.code = 0;
     s_lobby.count = s_lobby.mine = s_lobby.haveGame = s_lobby.startPlayers = s_lobby.startPort = 0;
     s_lobby.myRtt = s_lobby.countdown = 0;
+    s_lobby.lan = s_lobby.startHd = 0;
+    memset(s_lobby.hd, 0, sizeof(s_lobby.hd));
     s_lobby.countAt = 0;
     s_roomPingAt = 0;
     s_lobby.game[0] = s_lobby.name[0] = 0;
@@ -1646,7 +1653,7 @@ const OnlineLobby *OnlineRoomLobby(void) { return &s_lobby; }
 // A word that ends the room as OnlineError's reason.
 static void room_refused(const char *word)
 {
-    static const char *const known[] = { "none", "full", "started", "closed", "expired", "busy", "old", "auth", "password", "kicked" };
+    static const char *const known[] = { "none", "full", "started", "closed", "expired", "busy", "old", "auth", "password", "kicked", "lan" };
     size_t k;
     for (k = 0; k < sizeof(known) / sizeof(known[0]); k++)
         if (!strcmp(word, known[k])) { set_error(s_error, word); return; }
@@ -1674,6 +1681,7 @@ static int room_line(char *line)
         copy(s_lobby.name, sizeof(s_lobby.name), f.size() >= 5 ? f[4].c_str() : f[3].c_str());
         s_lobby.max = f.size() >= 6 ? atoi(f[5].c_str()) : ONLINE_ROOM_PLAYERS;
         if (s_lobby.max < 2 || s_lobby.max > ONLINE_ROOM_PLAYERS) s_lobby.max = ONLINE_ROOM_PLAYERS;
+        s_lobby.lan = f.size() >= 7 && f[6] == "1";
         s_lobby.haveGame = 1;
         return 1;
     }
@@ -1684,10 +1692,11 @@ static int room_line(char *line)
         const int was = s_lobby.count;
         s_lobby.mine = atoi(f[1].c_str());
         s_lobby.count = 0;
-        // Each console: tag avatar ms country conn local.
+        // Each console: tag avatar ms country conn local hd.
         s_lobby.players = 0;
-        for (k = 2; k + 5 < f.size() && s_lobby.count < ONLINE_ROOM_PLAYERS; k += 6)
+        for (k = 2; k + 6 < f.size() && s_lobby.count < ONLINE_ROOM_PLAYERS; k += 7)
         {
+            s_lobby.hd[s_lobby.count] = f[k + 6] == "1";
             s_lobby.local[s_lobby.count] = atoi(f[k + 5].c_str());
             if (s_lobby.local[s_lobby.count] < 1 || s_lobby.local[s_lobby.count] > 3) s_lobby.local[s_lobby.count] = 1;
             s_lobby.players += s_lobby.local[s_lobby.count];
@@ -1772,12 +1781,13 @@ static int room_line(char *line)
     }
     if (f[0] == "start" && f.size() >= 3)
     {
-        // start players port local owners (each port's console, "1,1,3")
+        // start players port local owners (each port's console, "1,1,3") hd (all have the game's HD pack)
         size_t at = 0;
         int p = 1;
         s_lobby.startPlayers = atoi(f[1].c_str());
         s_lobby.startPort = atoi(f[2].c_str());
         s_lobby.startLocal = f.size() >= 4 ? atoi(f[3].c_str()) : 1;
+        s_lobby.startHd = f.size() >= 6 && f[5] == "1";
         memset(s_lobby.startOwner, 0, sizeof(s_lobby.startOwner));
         for (p = 1; p <= ONLINE_ROOM_PLAYERS; p++) s_lobby.startOwner[p] = (unsigned char)p;
         for (p = 1; f.size() >= 5 && at < f[4].size() && p <= ONLINE_ROOM_PLAYERS; p++)
@@ -1863,7 +1873,7 @@ static int room_wait(const char *want, int ms)
     return 0;
 }
 
-int OnlineRoomCreate(const char *name, const char *password, const char *game, u32 crc1, u32 crc2, const char *art, int max, unsigned *code)
+int OnlineRoomCreate(const char *name, const char *password, const char *game, u32 crc1, u32 crc2, const char *art, int max, int lan, unsigned *code)
 {
     std::string q;
     char hex[12];
@@ -1877,6 +1887,7 @@ int OnlineRoomCreate(const char *name, const char *password, const char *game, u
     add(&q, "crc2", hex);
     add(&q, "max", max);
     add(&q, "art", art);
+    if (lan) add(&q, "lan", 1);
     if (!room_open(q) || !room_wait("created", ONLINE_ANSWER_MS)) return 0;
     s_roomLocked = password && password[0];
     *code = s_lobby.code;
@@ -1915,6 +1926,8 @@ void OnlineRoomLeave(const char *why)
 }
 
 int OnlineRoomStart(void) { return s_room && NetWsSend(s_room, "start", 5, 1); }
+
+int OnlineRoomHd(int has) { return s_room && NetWsSend(s_room, has ? "hd\t1" : "hd\t0", 4, 1); }
 
 int OnlineRoomKick(int place)
 {

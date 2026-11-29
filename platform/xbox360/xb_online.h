@@ -130,7 +130,7 @@ void OnlineSetNotify(int bits);
 // max: the players it is for (2-4); hostMs: the host's time to the server (0: not known); art: its game's box art key
 // (xb_art.cpp ArtKeyOf: "" when not known).
 struct OnlineRoomInfo { unsigned code; char host[ONLINE_TAG_MAX + 1]; int avatar, players, locked, max, hostMs; char game[44], name[ONLINE_ROOM_NAME + 4], art[16];
-                        u32 crc1, crc2; int hasCrc; };   // crc: its ROM's header CRCs (hasCrc 0: a server without them)
+                        u32 crc1, crc2; int hasCrc, lan; };   // crc: its ROM's header CRCs (hasCrc 0: a server without them); lan: cable only
 int OnlineRooms(std::vector<OnlineRoomInfo> *out);   // the rooms waiting for players (locked: a password is asked)
 // A game being played in a room: who plays it, for how long.
 struct OnlineGameInfo { unsigned code; char game[44], art[16]; int seconds, count; char tag[4][ONLINE_TAG_MAX + 1]; };
@@ -200,7 +200,9 @@ struct OnlineLobby
     char country[ONLINE_ROOM_PLAYERS][4];             // each one's country ("MX"; "--": not known)
     int conn[ONLINE_ROOM_PLAYERS];                    // ... and connection (ONLINE_CONN_*)
     int local[ONLINE_ROOM_PLAYERS];                   // ... and how many play on it (1-3)
+    int hd[ONLINE_ROOM_PLAYERS];                      // ... and whether it has the game's online HD pack (OnlineRoomHd)
     int players;                                      // all of them (the room's places they take)
+    int lan;                                          // a room for consoles on a cable only
     int myRtt;                                        // this console's (measured here)
     int countdown;                                    // the host started: the game in this many seconds from countAt (0: not)
     unsigned countAt;                                 // GetTickCount of the countdown's start
@@ -210,13 +212,16 @@ struct OnlineLobby
     int haveGame;
     int max;                                          // the players it is for (2-4)
     int startPlayers, startPort, startLocal;
+    int startHd;                                      // every console has the game's online HD pack: the game uses it
     unsigned char startOwner[ONLINE_ROOM_PLAYERS + 1];   // each port's console (its first port)
     std::vector<OnlineChatLine> chat;                 // the room's last messages, the newest last
     std::vector<std::string> ready;                   // the consoles ready (their tags: "@r1"/"@r0" in the chat, not shown)
 };
-int OnlineRoomCreate(const char *name, const char *password, const char *game, u32 crc1, u32 crc2, const char *art, int max, unsigned *code);
+// lan: consoles on a cable only (a Wi-Fi one is refused, OnlineError "lan").
+int OnlineRoomCreate(const char *name, const char *password, const char *game, u32 crc1, u32 crc2, const char *art, int max, int lan, unsigned *code);
 int OnlineRoomJoin(unsigned code, const char *password);
 int OnlineRoomPoll(void);
+int OnlineRoomHd(int has);   // whether this console has the game's online HD pack, told to the room
 const OnlineLobby *OnlineRoomLobby(void);
 int OnlineRoomSay(const char *text);
 int OnlineRoomStart(void);   // the host only, with two players at least (a countdown, then the game)

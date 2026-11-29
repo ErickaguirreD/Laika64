@@ -1064,6 +1064,8 @@ static int RunFrame(H64System *sys)
 // page (pause menu > HD textures) and for us here. c->hiTexFile picks which one (empty: the first
 // one found, same as before this game could have more than one).
 static char s_hiresRomPath[256];   // the ROM's file (RunGameBody): a hack's original game found by its name too
+static int s_netRoomHd;            // the room's start said every console has the game's online HD pack
+static char s_netHiresFile[64];    // that pack's .hts (MenuOnlineHdPack) while an online game uses it, else ""
 static void HiresOpen(H64System *sys, H64Renderer *renderer, const Config *c)
 {
     int n = 0, use = 0, i, act = 0;
@@ -1072,10 +1074,18 @@ static void HiresOpen(H64System *sys, H64Renderer *renderer, const Config *c)
     if (HiresPackCount() > 0)
     {
         // The game's active.txt (Details > HD textures in the ROM list): the pack in use, or none
-        // ("-": HD off for this game); else Settings > Graphics' pick, else the first.
+        // ("-": HD off for this game); else Settings > Graphics' pick, else the first. Online: the pack every
+        // console has, or none when this one is not found here.
         act = HiresActiveFor(active, sizeof(active));
-        for (i = 0; i < HiresPackCount(); i++)
-            if (!_stricmp(HiresPackName(i), act == 1 ? active : c->hiTexFile)) { use = i; break; }
+        if (s_netMode > 0 && s_netHiresFile[0])
+        {
+            act = -1;
+            for (i = 0; i < HiresPackCount(); i++)
+                if (!_stricmp(HiresPackName(i), s_netHiresFile)) { use = i; act = 2; break; }
+        }
+        else
+            for (i = 0; i < HiresPackCount(); i++)
+                if (!_stricmp(HiresPackName(i), act == 1 ? active : c->hiTexFile)) { use = i; break; }
     }
     if (c->hiTex && HiresPackCount() > 0 && act != -1)
         n = h64_xenos_load_hts(renderer, HiresPackPath(use));
@@ -2050,6 +2060,7 @@ static void NetConfig(H64System *sys)
     int d = 0, port = 0, players = 0, local = 1, p;
     u8 owner[NET_PLAYERS + 1];
     NetWs *room = OnlineRoomTake(&port, &players, &local, owner);
+    s_netRoomHd = room ? OnlineRoomLobby()->startHd : 0;
     NetRejoinStop();
     s_netRoomGame = 0;
     s_owOpen = s_owMute = s_owLeave = 0;
@@ -4624,7 +4635,21 @@ static int RunGameBody(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     if (c->audioCheck) H64_INFO("[main] audio check: LLE RSP audio, HLE compared");
     sys->padHook = PadHook;
     NetConfig(sys);
-    if (s_netMode > 0) { s_netHiTex = c->hiTex; c->hiTex = 0; }   // online: no HD pack (both consoles must draw the same)
+    s_netHiresFile[0] = 0;
+    if (s_netMode > 0)
+    {
+        // Online: no HD pack (every console must draw the same) - unless every console has the game's online pack
+        // (MenuOnlineHdPack; the room's start said so): then that one on all of them.
+        int has = 0;
+        s_netHiTex = c->hiTex;
+        c->hiTex = 0;
+        if (s_netRoomHd && MenuOnlineHdPack(sys->rom.name, NULL, NULL, s_netHiresFile, sizeof(s_netHiresFile), &has) && has)
+        {
+            c->hiTex = 1;
+            H64_INFO("[net] every console has the HD pack %s: used", s_netHiresFile);
+        }
+        else s_netHiresFile[0] = 0;
+    }
     s_padMaps = c->padMap;
     // Rumble Paks in the controllers of the games that support one (on port 1
     // together with its Controller Pak when the game uses that, h64_pif.cpp;

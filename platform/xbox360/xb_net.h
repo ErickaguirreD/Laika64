@@ -26,6 +26,9 @@ int NetStart(int retry);
 // Check key netblackhole=1: names still resolve, but every connection goes to an
 // address that never answers (each one gives up after its connect time).
 void NetSetBlackhole(int on);
+// The host whose connections are timed, and the last one's time to connect (ms, 0 none yet).
+void NetTimeHost(const char *host);
+int NetHostConnectMs(void);
 
 // GET https://host/path over HTTP/1.1. Redirects are followed (up to 4) when
 // `follow` is set; otherwise a redirect's Location goes to `location`. With

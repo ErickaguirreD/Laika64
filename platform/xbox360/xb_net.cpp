@@ -280,6 +280,12 @@ static void connect_done(int ok, DWORD wait, DWORD took)
     else if (!s_connectMs && wait == NET_CONNECT_LONG_MS)
         InterlockedIncrement(&s_connectLong);
 }
+// The online server's connections: how long the last one took to connect (one trip there and back), a player's
+// time when nothing else measured it (OnlineMyMs).
+static char s_timedHost[64];
+static volatile LONG s_timedMs;
+void NetTimeHost(const char *host) { _snprintf(s_timedHost, sizeof(s_timedHost) - 1, "%s", host); }
+int NetHostConnectMs(void) { return (int)s_timedMs; }
 static int connect_timed(SOCKET s, IN_ADDR ip, const char *host, int port)
 {
     SOCKADDR_IN sa;
@@ -313,6 +319,8 @@ static int connect_timed(SOCKET s, IN_ADDR ip, const char *host, int port)
     nb = 0;
     ioctlsocket(s, FIONBIO, &nb);
     connect_done(ok, wait, GetTickCount() - start);
+    if (ok && s_timedHost[0] && !_stricmp(host, s_timedHost))
+        InterlockedExchange(&s_timedMs, (LONG)(GetTickCount() - start > 0 ? GetTickCount() - start : 1));
     if (!ok)
     {
         const unsigned char *a = (const unsigned char *)&sa.sin_addr;
