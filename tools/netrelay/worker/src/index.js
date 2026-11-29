@@ -71,6 +71,17 @@ const PAGE = 50;                 // rows of users and rank per request
 const MAX_FRIENDS = 100;
 const MAX_REGISTER_PER_HOUR = 5; // per address
 const TAG_RE = /^[A-Za-z0-9_]{3,15}$/;
+// Words no gamertag may have (lower case, looked for with the digits read as letters and the _ left out): a new one or a
+// rename with them is refused as an invalid name. Gamertags renamed for them keep their old name held for good (held_names).
+const BAD_WORDS = ["backshot", "chiludo", "chuj", "huj", "vsf"];
+const LEET = { 0: "o", 1: "i", 3: "e", 4: "a", 5: "s", 7: "t", 8: "b" };
+function badName(tag) {
+  const t = tag.toLowerCase().replace(/_/g, "");
+  const plain = t.replace(/[0-9]/g, (d) => LEET[d] ?? d);
+  // (a short one only at the start or the end: "huj" is in real names too)
+  const has = (n, w) => (w.length > 3 ? n.includes(w) : n.startsWith(w) || n.endsWith(w));
+  return BAD_WORDS.some((w) => has(t, w) || has(plain, w));
+}
 const NAME_HOLD_S = 30 * 86400;  // a gamertag given up by a rename stays its old owner's this long (held_names): nobody
                                  // else takes it at once and gets the invitations and messages sent to that name
 const PROTOCOLS = [2, 3, 4, 5, 6];  // xb_online.cpp ONLINE_PROTO values the rooms serve (3: a room's size, back to its lobby;
@@ -80,12 +91,19 @@ const LEAVE_WHY = ["left", "nogame", "gone", "kicked"];
 const ROOM_LOG_S = 7 * 86400;    // the rooms' comings and goings (room_log) kept this long
 const ROOM_PLAYERS = 4;
 const LOBBY_USERS = 60;          // players online listed in /v1/lobby
+// The rooms sleep between messages (Room): what wakes them is a message, or their alarm - rare in a game (every
+// ROOM_PLAY_BEAT_MS; a game played directly wakes its room a few times, not 30 minutes long). Their consoles' "ping\t0"
+// (every 2 s in the room's lobby from 3.6.6 on, every 10 s in a direct game) is answered by the runtime, asleep: it is
+// not a message, so it does not count as talk for ROOM_WAIT_MS; its time is a console's last sign (Room.alarm).
 const ROOM_WAIT_MS = 900000;     // a room nobody starts or talks in is closed after this long
-const ROOM_BEAT_MS = 20000;      // a room looks at its consoles (and freshens its row in the list) this often
-const ROOM_QUIET_MS = 30000;     // a console in the lobby silent this long is gone (they ping every 2 s) ...
-const ROOM_PLAY_QUIET_MS = 60000; // ... in the game this long (directly connected ones ping the room every 20 s)
+const ROOM_BEAT_MS = 30000;      // a room waiting looks at its consoles (and freshens its row in the list) this often
+const ROOM_QUIET_MS = 60000;     // a console in the room's lobby silent this long is gone (it pings every 2 s) ...
+const ROOM_PLAY_QUIET_MS = 300000; // ... in the game this long (the consoles find a silent one themselves within 15 s)
+const ROOM_PLAY_BEAT_MS = 300000;  // in a game the room looks at its consoles (and freshens its row) this often
+const ROOM_SEEN_KEEP_MS = 15000;  // a player's last message time written on its socket at most this often (read after a sleep)
 const ROOM_COUNTDOWN_S = 3;      // from the host's START to the game
-const ROOM_LIST_S = 60;          // rooms whose row is older than this (gone without a word) are not listed
+const ROOM_LIST_S = 150;         // rooms waiting whose row is older than this (gone without a word) are not listed ...
+const ROOM_LIST_PLAY_S = 420;    // ... games (their row freshened every ROOM_PLAY_BEAT_MS)
 const CHAT_KEEP = 500;           // general chat messages kept
 const CHAT_GAP_S = 3;            // a player's messages at least this far apart
 const CHAT_LEN = 80;
@@ -103,6 +121,10 @@ const LOBBY_QUIET_MS = 90000;    // a lobby connection silent this long (no "p")
 const LOBBY_PART = 3500;         // bytes of one message of the lobby at most (the console's frames: 4 KB)
 
 const now = () => Math.floor(Date.now() / 1000);
+// The players who came each day (daily: a row a player and a day, written by its first ping that day and by its
+// registration), the days counted at UTC-7 (the team's time).
+const DAY_TZ_S = 7 * 3600;
+const dayOf = (t) => Math.floor((t - DAY_TZ_S) / 86400);
 // The weekly ranking (hours played online): weeks from Monday 00:00 UTC (1970-01-05 was one); a game counts from
 // its start to the moment each console leaves it, at most WEEK_GAME_S, nothing under WEEK_MIN_S.
 const WEEK_S = 7 * 86400, MONDAY0 = 4 * 86400, WEEK_GAME_S = 6 * 3600, WEEK_MIN_S = 30, WEEK_TOP = 10;
@@ -122,7 +144,10 @@ async function sha256(text) {
 async function user(db, q) {
   const tag = q.get("g") ?? "", token = q.get("t") ?? "";
   if (!tag || !token) return null;
-  const row = await db.prepare("SELECT id, token FROM users WHERE lower = ?").bind(tag.toLowerCase()).first();
+  let row = await db.prepare("SELECT id, token FROM users WHERE lower = ?").bind(tag.toLowerCase()).first();
+  // A console still on the gamertag it had before a rename (one renamed here for its name: it still says the old one).
+  if (!row) row = await db.prepare("SELECT u.id, u.token FROM held_names h JOIN users u ON u.id = h.owner WHERE h.lower = ? AND h.until >= ?")
+    .bind(tag.toLowerCase(), now()).first();
   return row && row.token === (await sha256(token)) ? row.id : null;
 }
 
@@ -151,7 +176,7 @@ async function nameHeld(db, lower, me) {
 
 async function register(db, q, request, env) {
   const tag = q.get("tag") ?? "";
-  if (!TAG_RE.test(tag)) return ["ERR name"];
+  if (!TAG_RE.test(tag) || badName(tag)) return ["ERR name"];
   const t = now();
   const place = await sha256((env.SALT ?? "laika") + (request.headers.get("cf-connecting-ip") ?? ""));
   await db.prepare("DELETE FROM registered WHERE at < ?").bind(t - 3600).run();
@@ -166,6 +191,7 @@ async function register(db, q, request, env) {
         .bind(tag, tag.toLowerCase(), await sha256(token), country(request.cf?.country) !== "--" ? country(request.cf?.country) : country(q.get("country")),
           avatar(q.get("avatar")), t, t),
       db.prepare("INSERT INTO registered (place, at) VALUES (?, ?)").bind(place, t),
+      db.prepare("INSERT OR IGNORE INTO daily (day, user) SELECT ?, id FROM users WHERE lower = ?").bind(dayOf(t), tag.toLowerCase()),
     ]);
   } catch (e) {
     return ["ERR taken"];   // two consoles asked for the same gamertag at once
@@ -201,6 +227,7 @@ async function profiles(cmd, q, request, env) {
       const status = clean(q.get("status"), 40);
       // The lobby's players change when this one comes online, plays something else or goes in or out of a room.
       const was = await db.prepare("SELECT seen, status, room FROM users WHERE id = ?").bind(me).first();
+      if (!was || dayOf(was.seen) !== dayOf(t)) await db.prepare("INSERT OR IGNORE INTO daily (day, user) VALUES (?, ?)").bind(dayOf(t), me).run();
       const moved = !was || t - was.seen >= ONLINE_S || was.status !== status || was.room !== (q.get("room") === "1" ? 1 : 0);
       // playing: since when it plays what its status says (kept while the status stays; 0 when it plays nothing).
       await db.prepare("UPDATE users SET playbank = MIN(?, playbank + CASE WHEN status <> '' OR ? <> '' THEN MAX(0, MIN(? - seen, ?)) ELSE 0 END), " +
@@ -222,7 +249,7 @@ async function profiles(cmd, q, request, env) {
     }
     case "rename": {
       const tag = q.get("tag") ?? "";
-      if (!TAG_RE.test(tag)) return ["ERR name"];
+      if (!TAG_RE.test(tag) || badName(tag)) return ["ERR name"];
       const lower = tag.toLowerCase();
       const taken = await db.prepare("SELECT id FROM users WHERE lower = ?").bind(lower).first();
       if (taken && taken.id !== me) return ["ERR taken"];
@@ -676,8 +703,9 @@ async function lobbyRows(db, t, since) {
   // The host's time to the server with each room waiting (a console adds its own: its time to the host).
   const [rooms, chat, online] = await db.batch([
     db.prepare("SELECT r.code, r.host, r.avatar, r.players, r.game, r.name, r.locked, r.size, r.started, r.tags, r.art, r.crc, " +
-      "(SELECT u.ms FROM users u WHERE u.lower = lower(r.host)) AS ms FROM rooms r WHERE r.updated > ? ORDER BY r.started, r.updated DESC LIMIT 60")
-      .bind(t - ROOM_LIST_S),
+      "(SELECT u.ms FROM users u WHERE u.lower = lower(r.host)) AS ms FROM rooms r WHERE r.updated > ? OR (r.started > 0 AND r.updated > ?) " +
+      "ORDER BY r.started, r.updated DESC LIMIT 60")
+      .bind(t - ROOM_LIST_S, t - ROOM_LIST_PLAY_S),
     db.prepare("SELECT id, tag, avatar, text, at FROM chat WHERE id > ? ORDER BY id DESC LIMIT 30").bind(since),
     db.prepare("SELECT name, country, avatar, status, room, ms, conn, playing FROM users WHERE seen > ? ORDER BY (status <> '') DESC, room DESC, lower LIMIT ?")
       .bind(t - ONLINE_S, LOBBY_USERS),
@@ -840,17 +868,98 @@ function refuse(why) {
   return new Response(null, { status: 101, webSocket: pair[0] });
 }
 
+// A room sleeps between messages (the WebSocket hibernation API): its consoles' sockets stay open while it is out of
+// memory, each player's state on its socket (serializeAttachment), the room's in storage ("room"), both read back as it
+// wakes (load). Awake the whole game before (ws.accept()), it used the free plan's daily time of Durable Objects up
+// (2026-11-28: 44 games, every room down until midnight UTC) though most games went directly between the consoles,
+// which only say "ping\t0" to it every 10 s - answered now by the runtime without waking it.
 export class Room {
   constructor(state, env) {
     this.state = state;
     this.env = env;
-    this.players = [];        // { ws, tag, avatar, port, rtt, playing, seen }: the host first
+    this.players = [];        // { ws, seq, tag, avatar, port, rtt, playing, seen }: the host first (the lowest seq)
     this.open = false;        // made, not closed
     this.started = false;     // a game is being played (by those with `playing`)
     this.last = 0;            // the last message of anyone
+    this.loaded = false;      // the state read back since this object woke
+    state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping\t0", "pong\t0"));
+  }
+
+  // After waking: the room's state from storage, its players from their sockets.
+  async load() {
+    if (this.loaded) return;
+    this.loaded = true;
+    const r = await this.state.storage.get("room");
+    if (r) {
+      Object.assign(this, r);
+      this.inGame = new Map(r.inGame ?? []);
+    }
+    this.players = this.state.getWebSockets().map((ws) => {
+      let p = null;
+      try {
+        p = ws.deserializeAttachment();
+      } catch (e) {}
+      if (!p || p.gone) return null;
+      p.ws = ws;
+      return p;
+    }).filter((p) => p).sort((a, b) => a.seq - b.seq);
+  }
+
+  // The room's own state kept for when it wakes.
+  async save() {
+    await this.state.storage.put("room", { open: this.open, started: this.started, code: this.code, name: this.name, size: this.size,
+      pass: this.pass, game: this.game, startedAt: this.startedAt, inGame: [...(this.inGame ?? new Map())], last: this.last, seq: this.seq ?? 0 });
+  }
+
+  // A player's state kept on its socket (all but the socket itself).
+  keep(p) {
+    const { ws, ...rest } = p;
+    p.savedAt = rest.savedAt = Date.now();
+    try {
+      ws.serializeAttachment(rest);
+    } catch (e) {}
+  }
+
+  // A socket let go: never read back as a player.
+  drop(ws) {
+    try {
+      ws.serializeAttachment({ gone: true });
+    } catch (e) {}
+  }
+
+  // The socket's player (null: one let go): the same socket, else by the seq written on it (should the runtime hand a
+  // woken room another object for it).
+  of(ws) {
+    const p = this.players.find((o) => o.ws === ws);
+    if (p) return p;
+    let a = null;
+    try {
+      a = ws.deserializeAttachment();
+    } catch (e) {}
+    if (!a || a.gone) return null;
+    const o = this.players.find((x) => x.seq === a.seq) ?? null;
+    if (o) o.ws = ws;
+    return o;
+  }
+
+  async webSocketMessage(ws, data) {
+    await this.load();
+    const p = this.of(ws);
+    if (p) this.message(p, data);
+  }
+
+  async webSocketClose(ws) {
+    await this.load();
+    const p = this.of(ws);
+    if (p) await this.leave(p);
+  }
+
+  async webSocketError(ws) {
+    await this.webSocketClose(ws);
   }
 
   async fetch(request) {
+    await this.load();
     const url = new URL(request.url), q = url.searchParams;
     const create = url.pathname === "/create";
     if (url.pathname === "/rejoin") return this.rejoin(q);
@@ -862,6 +971,7 @@ export class Room {
       const old = this.players.findIndex((o) => o.tag === q.get("tag"));
       if (old > 0) {
         const o = this.players.splice(old, 1)[0];
+        this.drop(o.ws);
         try {
           o.ws.close(1000, "again");
         } catch (e) {}
@@ -877,9 +987,9 @@ export class Room {
     }
     const pair = new WebSocketPair();
     const ws = pair[1];
-    ws.accept();
-    ws.binaryType = "arraybuffer";   // the consoles' messages as they are (not Blobs, which arrive later)
-    const p = { ws, tag: q.get("tag"), avatar: parseInt(q.get("avatar"), 10) || 0, port: 0, rtt: 0, playing: false,
+    this.state.acceptWebSocket(ws);   // (binary messages reach webSocketMessage as ArrayBuffers)
+    this.seq = (this.seq ?? 0) + 1;
+    const p = { ws, seq: this.seq, tag: q.get("tag"), avatar: parseInt(q.get("avatar"), 10) || 0, port: 0, rtt: 0, playing: false,
       country: q.get("country") || "--", conn: parseInt(q.get("conn"), 10) || 0, proto: parseInt(q.get("proto"), 10) || 0, seen: Date.now(), local: 1 };
     this.last = Date.now();
     if (create) {
@@ -894,23 +1004,14 @@ export class Room {
       this.players = [p];
       ws.send("created " + this.code);
     } else this.players.push(p);
+    this.keep(p);
+    await this.save();
     await this.log(p.tag, create ? "created" : "joined");
     ws.send(["game", this.game.crc1, this.game.crc2, this.game.name, this.name, this.size].join("\t"));
     this.roster();
     await this.list();
     await this.state.storage.setAlarm(Date.now() + ROOM_BEAT_MS);
-    this.listen(p, ws);
     return new Response(null, { status: 101, webSocket: pair[0] });
-  }
-
-  // A player's connection: its messages, and its end (not that of a connection it was given back in, Room.rejoin).
-  listen(p, ws) {
-    ws.addEventListener("message", (e) => this.message(p, e.data));
-    const gone = () => {
-      if (p.ws === ws) this.leave(p);
-    };
-    ws.addEventListener("close", gone);
-    ws.addEventListener("error", gone);
   }
 
   // A console of the game back after losing its connection to the room (the consoles went on directly): its place
@@ -945,27 +1046,29 @@ export class Room {
     if (!this.started || (this.inGame?.get(port) ?? "").toLowerCase() !== tag.toLowerCase()) return refuse("none");
     const pair = new WebSocketPair();
     const ws = pair[1];
-    ws.accept();
-    ws.binaryType = "arraybuffer";
+    this.state.acceptWebSocket(ws);
     let p = this.players.find((o) => o.playing && o.port === port);
     if (p) {
       const old = p.ws;
       p.ws = ws;
+      this.drop(old);
       try {
         old.close(1000, "again");
       } catch (e) {}
     } else {
-      p = { ws, tag, avatar: parseInt(q.get("avatar"), 10) || 0, port, rtt: 0, playing: true, country: q.get("country") || "--",
+      this.seq = (this.seq ?? 0) + 1;
+      p = { ws, seq: this.seq, tag, avatar: parseInt(q.get("avatar"), 10) || 0, port, rtt: 0, playing: true, country: q.get("country") || "--",
         conn: parseInt(q.get("conn"), 10) || 0, proto: parseInt(q.get("proto"), 10) || 0, seen: Date.now(), local, since: now() };
       this.players.push(p);
       for (const o of this.playing()) if (o !== p) this.send(o, ["again", port, tag].join("\t"));
     }
     this.last = p.seen = Date.now();
+    this.keep(p);
+    await this.save();
     ws.send("rejoined\t" + port);
     await this.log(tag, "rejoined");
     await this.list();
-    await this.state.storage.setAlarm(Date.now() + ROOM_BEAT_MS);
-    this.listen(p, ws);
+    await this.state.storage.setAlarm(Date.now() + ROOM_PLAY_BEAT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -1028,6 +1131,7 @@ export class Room {
 
   message(p, data) {
     this.last = p.seen = Date.now();
+    if (p.seen - (p.savedAt ?? 0) > ROOM_SEEN_KEEP_MS) this.keep(p);   // its time kept now and then (the alarm reads it after a sleep)
     if (typeof data === "string") {
       const host = p === this.players[0];
       if (data.startsWith("chat\t")) {
@@ -1036,12 +1140,16 @@ export class Room {
       } else if (data.startsWith("ping\t")) this.send(p, "pong\t" + clean(data.slice(5), 12));
       else if (data.startsWith("bye\t")) {
         const why = data.slice(4);
-        if (LEAVE_WHY.includes(why)) p.why = why;
+        if (LEAVE_WHY.includes(why)) {
+          p.why = why;
+          this.keep(p);
+        }
       }
       else if (data.startsWith("rtt\t")) {
         const ms = Math.max(0, Math.min(parseInt(data.slice(4), 10) || 0, 9999));
         if (Math.abs(ms - p.rtt) >= 5) {
           p.rtt = ms;
+          this.keep(p);
           this.roster();
         }
       } else if (p.playing && data.startsWith("p2p\t")) {
@@ -1055,6 +1163,7 @@ export class Room {
         const n = parseInt(data.slice(6), 10);
         if (n >= 1 && n <= 3 && this.total() - p.local + n <= this.size) {
           p.local = n;
+          this.keep(p);
           this.roster();
           this.list();
         }
@@ -1076,6 +1185,7 @@ export class Room {
         const o = this.players[parseInt(data.slice(5), 10)];
         if (o && o !== p) {
           this.send(o, "kicked");
+          this.drop(o.ws);
           try {
             o.ws.close(1000, "kicked");
           } catch (e) {}
@@ -1106,10 +1216,12 @@ export class Room {
       next += p.local;
     }
     this.inGame = new Map(this.players.map((p) => [p.port, p.tag]));   // who may come back to it (Room.rejoin)
+    for (const p of this.players) this.keep(p);
+    await this.save();
     for (const p of this.players) this.send(p, ["start", owner.length, p.port, p.local, owner.join(",")].join("\t"));
     await this.together();
     await this.list();
-    await this.state.storage.setAlarm(Date.now() + ROOM_BEAT_MS);
+    await this.state.storage.setAlarm(Date.now() + ROOM_PLAY_BEAT_MS);
   }
 
   // A game started: one more played together for each two of its players (the profile's "played together").
@@ -1138,6 +1250,7 @@ export class Room {
     bye[3] = 4;
     for (const o of this.playing()) this.send(o, bye);
     p.port = 0;
+    if (this.players.includes(p)) this.keep(p);
   }
 
   // A console's time in a game: this week's ranking of players (weekly) and of games played online (online_week, by
@@ -1165,6 +1278,7 @@ export class Room {
   async reopen() {
     this.started = false;
     this.counting = false;
+    await this.save();
     this.roster();
     await this.list();
     await this.state.storage.setAlarm(Date.now() + ROOM_BEAT_MS);
@@ -1175,6 +1289,7 @@ export class Room {
     if (i < 0) return;
     why = why || p.why || "left";
     this.players.splice(i, 1);
+    this.drop(p.ws);
     // Those in the lobby (from protocol 6 on) read who went and why.
     for (const o of this.players) if (!o.playing && o.proto >= 6) this.send(o, ["left", p.tag, why].join("\t"));
     await this.log(p.tag, (i === 0 ? "host " : "") + why);
@@ -1196,10 +1311,17 @@ export class Room {
   // Every ROOM_BEAT_MS: consoles gone without a word (silent too long) out of the room, a room nobody starts
   // or talks in closed after ROOM_WAIT_MS, and its row in the list freshened.
   async alarm() {
+    await this.load();
     if (!this.open) return;
     const t = Date.now();
     for (const p of [...this.players]) {
-      if (t - p.seen < (p.playing ? ROOM_PLAY_QUIET_MS : ROOM_QUIET_MS)) continue;
+      // Its last message, or its last "ping\t0" the runtime answered while the room slept.
+      let auto = 0;
+      try {
+        auto = this.state.getWebSocketAutoResponseTimestamp(p.ws)?.getTime() ?? 0;
+      } catch (e) {}
+      if (t - Math.max(p.seen, auto) < (p.playing ? ROOM_PLAY_QUIET_MS : ROOM_QUIET_MS)) continue;
+      this.drop(p.ws);
       try {
         p.ws.close(1000, "gone");
       } catch (e) {}
@@ -1213,14 +1335,17 @@ export class Room {
       return;
     }
     await this.list(true);   // (the beat: its row freshened)
-    await this.state.storage.setAlarm(t + ROOM_BEAT_MS);
+    await this.save();
+    await this.state.storage.setAlarm(t + (this.started ? ROOM_PLAY_BEAT_MS : ROOM_BEAT_MS));
   }
   end(why) {
     const all = this.players;
     this.players = [];
     this.open = false;
     this.started = false;
+    this.save();
     for (const p of all) {
+      this.drop(p.ws);
       try {
         p.ws.close(1000, why);
       } catch (e) {}
