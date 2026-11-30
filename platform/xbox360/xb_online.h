@@ -69,6 +69,14 @@ struct OnlineWeek { int daysLeft, myPos, mySeconds; std::vector<OnlineWeekRow> t
 int OnlineWeekGet(OnlineWeek *out);
 int OnlineRequests(std::vector<OnlineUser> *out);   // the friendships asked of this player
 int OnlineAnswer(const char *name, int yes);
+// Social (3.6.9): the friendships asked of this player (how long ago, games played together), the ones it asked, the
+// players played with in rooms (not friends nor asked: games together, online), and its conversations, the newest first.
+struct OnlineAsk { OnlineUser who; int ago, games; };
+int OnlineRequestsFull(std::vector<OnlineAsk> *out);
+int OnlineSent(std::vector<OnlineAsk> *out);
+int OnlineSuggest(std::vector<OnlineAsk> *out);
+struct OnlineConvRow { OnlineUser who; int ago, mine, unread; std::string text; };   // ago: its last message, seconds
+int OnlineConvs(std::vector<OnlineConvRow> *out);
 // An invitation to the room `code` (waiting) for that player: told at once (*live 1) or when its console next
 // connects (*live 0). OnlineError "busy": invited a moment ago; "none": the room is not listed (yet).
 int OnlineInvite(const char *name, unsigned code, int *live);

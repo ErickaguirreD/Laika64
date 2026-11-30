@@ -44,6 +44,8 @@ static int version_after(const char *a, const char *b)
 }
 static std::vector<Notice> s_notices;               // the news not shown yet
 static std::map<std::string, int> s_unread;         // per friend: messages not read yet
+static volatile LONG s_lobbyForce;                  // OnlineLobbyRefresh: the lobby read at once even while pushed
+static volatile LONG s_pingNow;                     // a message came through the inbox: a ping at once (3.6.9)
 static std::map<std::string, int> s_friendOnline;   // per friend: online at the last ping
 static std::vector<std::string> s_askedSeen;        // friendships asked already told
 static int s_dmSeen;                                // the last message told (kept in the profile: dmseen=, or each start told the last ones again)
@@ -392,6 +394,59 @@ int OnlineRequests(std::vector<OnlineUser> *out)
         copy(u.country, sizeof(u.country), field(rows[k], 1).c_str());
         u.avatar = atoi(field(rows[k], 2).c_str()) % ONLINE_AVATARS;
         if (u.name[0]) out->push_back(u);
+    }
+    return 1;
+}
+
+// One player's first fields as the server lists them in the social lists: name country avatar.
+static void social_user(const std::string &row, OnlineUser *u)
+{
+    memset(u, 0, sizeof(*u));
+    copy(u->name, sizeof(u->name), field(row, 0).c_str());
+    copy(u->country, sizeof(u->country), field(row, 1).c_str());
+    u->avatar = atoi(field(row, 2).c_str()) % ONLINE_AVATARS;
+}
+
+static int social_asks(const char *what, std::vector<OnlineAsk> *out)
+{
+    std::vector<std::string> rows;
+    size_t k;
+    out->clear();
+    if (!request_me(what, std::string(), &rows)) return 0;
+    for (k = 0; k < rows.size(); k++)
+    {
+        OnlineAsk a;
+        social_user(rows[k], &a.who);
+        a.ago = atoi(field(rows[k], 3).c_str());
+        a.games = 0;
+        if (!strcmp(what, "requests")) a.games = atoi(field(rows[k], 4).c_str());
+        else if (!strcmp(what, "suggest")) { a.games = a.ago; a.ago = 0; a.who.online = atoi(field(rows[k], 4).c_str()); }
+        if (a.who.name[0]) out->push_back(a);
+    }
+    return 1;
+}
+int OnlineRequestsFull(std::vector<OnlineAsk> *out) { return social_asks("requests", out); }
+int OnlineSent(std::vector<OnlineAsk> *out) { return social_asks("sent", out); }
+int OnlineSuggest(std::vector<OnlineAsk> *out) { return social_asks("suggest", out); }
+
+int OnlineConvs(std::vector<OnlineConvRow> *out)
+{
+    std::vector<std::string> rows;
+    size_t k;
+    out->clear();
+    if (!request_me("convs", std::string(), &rows)) return 0;
+    for (k = 0; k < rows.size(); k++)
+    {
+        OnlineConvRow c;
+        social_user(rows[k], &c.who);
+        c.who.online = atoi(field(rows[k], 3).c_str());
+        copy(c.who.status, sizeof(c.who.status), field(rows[k], 4).c_str());
+        c.who.isFriend = atoi(field(rows[k], 5).c_str());
+        c.ago = atoi(field(rows[k], 6).c_str());
+        c.mine = atoi(field(rows[k], 7).c_str());
+        c.unread = atoi(field(rows[k], 8).c_str());
+        c.text = field(rows[k], 9);
+        if (c.who.name[0]) out->push_back(c);
     }
     return 1;
 }
@@ -931,6 +986,7 @@ void OnlineLobbyRefresh(void)
 {
     EnterCriticalSection(&s_lock);
     s_lobbyAt = GetTickCount();
+    s_lobbyForce = 1;   // read even while pushed (its version only: cheap when nothing changed)
     LeaveCriticalSection(&s_lock);
 }
 
@@ -1231,7 +1287,8 @@ static DWORD WINAPI online_thread(LPVOID)
             EnterCriticalSection(&s_lock);
             s_lobbyAt = GetTickCount() + idle_every(ONLINE_LOBBY_MS);
             LeaveCriticalSection(&s_lock);
-            if (live && GetTickCount() - live < ONLINE_LOBBY_LIVE_MS) continue;   // pushed (lobby_ws_thread): nothing to read
+            if (live && GetTickCount() - live < ONLINE_LOBBY_LIVE_MS && !s_lobbyForce) continue;   // pushed (lobby_ws_thread): nothing to read
+            s_lobbyForce = 0;
             lobby_read();
             s_lobbyReadAt = GetTickCount();
             continue;
@@ -1261,7 +1318,8 @@ static DWORD WINAPI online_thread(LPVOID)
             else Sleep(ONLINE_PING_MS / 4);
             continue;
         }
-        if ((int)(GetTickCount() - pingAt) < 0 && !strcmp(status, sent) && sentRoom == s_inRoom) continue;
+        if ((int)(GetTickCount() - pingAt) < 0 && !s_pingNow && !strcmp(status, sent) && sentRoom == s_inRoom) continue;
+        InterlockedExchange(&s_pingNow, 0);
         {
             // In a room its own pings measure the time; in a game none is measured (the game's time is not to be taken).
             // The time to the server: this ping's own (three "whereami" before each one measured it: four requests
@@ -1298,11 +1356,13 @@ static DWORD WINAPI online_thread(LPVOID)
 // ---- The inbox: a WebSocket kept open to the server, which sends each invitation through it at once ----
 #define ONLINE_INBOX_KEEP_MS 30000   // "p" this often (the server lets go of one silent for 90 s)
 
-// "invite\t<from>\t<game>\t<code>\t<room>": "<from> wants to play <game> with you" for the screens.
+// "invite\t<from>\t<game>\t<code>\t<room>": "<from> wants to play <game> with you" for the screens. "dm\t<from>" (3.6.9):
+// a message came - the online thread pings at once for it (its notice and the unread counts come with the ping).
 static void inbox_line(const char *line)
 {
     const std::string l = line, from = field(l, 1), game = field(l, 2);
     char t[200];
+    if (field(l, 0) == "dm") { InterlockedExchange(&s_pingNow, 1); return; }
     if (field(l, 0) != "invite" || from.empty()) return;
     _snprintf(t, sizeof(t) - 1, Tr(T_ONLINE_N_INVITE), from.c_str(), game.c_str());
     t[sizeof(t) - 1] = 0;

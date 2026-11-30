@@ -2505,8 +2505,10 @@ void UiInputInit(UiInput *in)
     XINPUT_STATE st;
     in->held = in->prev = 0;
     in->repeatAt = in->holdStart = 0;
-    // Buttons already down (the press that opened the menu) do not count.
+    // Buttons already down (the press that opened the menu) do not count - nor repeat at once (a held RB that left one
+    // tab of the online hub fired again in the next one: 3.6.9).
     if (XInputGetState(0, &st) == ERROR_SUCCESS) in->prev = st.Gamepad.wButtons;
+    in->repeatAt = GetTickCount() + REPEAT_FIRST_MS;
 }
 
 WORD UiInputPoll(UiInput *in)

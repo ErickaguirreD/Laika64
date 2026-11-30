@@ -21,7 +21,13 @@
 //   /v1/friends?g=&t=                         the same, friends only
 //   /v1/friend?g=&t=&name=&add=1|0            asks for a friendship (OK sent; OK accepted when the other had
 //                                             asked too), or ends one
-//   /v1/requests?g=&t=                        friendships asked of this player: name country avatar
+//   /v1/requests?g=&t=                        friendships asked of this player: name country avatar ago games
+//                                             (seconds since asked; games played together in rooms)
+//   /v1/sent?g=&t=                            friendships this player asked, not answered: name country avatar ago
+//   /v1/suggest?g=&t=                         players played with in rooms, not friends nor asked: name country
+//                                             avatar games online
+//   /v1/convs?g=&t=                           this player's conversations, the newest first: name country avatar
+//                                             online status friend ago mine unread text (its last message)
 //   /v1/answer?g=&t=&name=&yes=1|0            yes or no to one
 //   /v1/dm?g=&t=&to=&text=                    a message to a player (a friend or not)
 //   /v1/conv?g=&t=&with=&since=               the messages with a friend after `since`: id mine text
@@ -302,9 +308,39 @@ async function profiles(cmd, q, request, env) {
       return ["OK\tsent"];
     }
     case "requests": {
-      const { results } = await db.prepare("SELECT u.name, u.country, u.avatar FROM requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ? ORDER BY r.at")
-        .bind(me).all();
-      return ["OK", ...results.map((u) => [u.name, u.country, u.avatar].join("\t"))];
+      // (3.6.9: how long ago and the games played together after the first three fields - older consoles read three)
+      const { results } = await db.prepare("SELECT u.name, u.country, u.avatar, r.at, " +
+        "COALESCE((SELECT games FROM together g WHERE (g.a = ?1 AND g.b = u.id) OR (g.a = u.id AND g.b = ?1)), 0) AS games " +
+        "FROM requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ?1 ORDER BY r.at DESC").bind(me).all();
+      return ["OK", ...results.map((u) => [u.name, u.country, u.avatar, Math.max(0, t - u.at), u.games].join("\t"))];
+    }
+    case "sent": {
+      const { results } = await db.prepare("SELECT u.name, u.country, u.avatar, r.at FROM requests r JOIN users u ON u.id = r.to_id " +
+        "WHERE r.from_id = ? ORDER BY r.at DESC LIMIT 20").bind(me).all();
+      return ["OK", ...results.map((u) => [u.name, u.country, u.avatar, Math.max(0, t - u.at)].join("\t"))];
+    }
+    case "suggest": {
+      // Played with in rooms the most, not friends and not asked either way.
+      const { results } = await db.prepare("SELECT u.name, u.country, u.avatar, u.seen, g.games FROM " +
+        "(SELECT CASE WHEN a = ?1 THEN b ELSE a END AS other, games FROM together WHERE a = ?1 OR b = ?1) g JOIN users u ON u.id = g.other " +
+        "WHERE NOT EXISTS (SELECT 1 FROM friends f WHERE f.user = ?1 AND f.friend = u.id) " +
+        "AND NOT EXISTS (SELECT 1 FROM requests r WHERE (r.from_id = ?1 AND r.to_id = u.id) OR (r.from_id = u.id AND r.to_id = ?1)) " +
+        "ORDER BY g.games DESC LIMIT 6").bind(me).all();
+      return ["OK", ...results.map((u) => [u.name, u.country, u.avatar, u.games, t - u.seen < ONLINE_S ? 1 : 0].join("\t"))];
+    }
+    case "convs": {
+      // Each player this one has messages with, the newest conversation first: who (online, playing what, a friend),
+      // the last message (how long ago, whether it is this player's, its text) and theirs not read yet.
+      const { results } = await db.prepare("SELECT u.id, u.name, u.country, u.avatar, u.seen, u.status, m.text, m.from_id, m.at, " +
+        "(SELECT COUNT(*) FROM dm x INDEXED BY dm_to WHERE x.to_id = ?1 AND x.from_id = u.id AND x.seen = 0) AS unread, " +   // (by its receiver: LAIKA sent thousands)
+        "EXISTS (SELECT 1 FROM friends f WHERE f.user = ?1 AND f.friend = u.id) AS fr " +
+        "FROM (SELECT other, MAX(id) AS last FROM (SELECT to_id AS other, id FROM dm WHERE from_id = ?1 UNION ALL SELECT from_id, id FROM dm WHERE to_id = ?1) GROUP BY other) c " +   // (each side by its index)
+        "JOIN dm m ON m.id = c.last JOIN users u ON u.id = c.other ORDER BY m.id DESC LIMIT 40").bind(me).all();
+      return ["OK", ...results.map((r) => {
+        const on = t - r.seen < ONLINE_S;
+        return [r.name, r.country, r.avatar, on ? 1 : 0, on ? r.status : "", r.fr ? 1 : 0, Math.max(0, t - r.at), r.from_id === me ? 1 : 0,
+          r.unread, r.text.replace(/[\t\n]/g, " ")].join("\t");
+      })];
     }
     case "answer": {
       const other = await db.prepare("SELECT id FROM users WHERE lower = ?").bind((q.get("name") ?? "").toLowerCase()).first();
@@ -323,6 +359,13 @@ async function profiles(cmd, q, request, env) {
       const last = await db.prepare("SELECT MAX(at) AS at FROM dm WHERE from_id = ?").bind(me).first();
       if (last && last.at && t - last.at < 1) return ["ERR busy"];
       await db.prepare("INSERT INTO dm (from_id, to_id, at, text) VALUES (?, ?, ?, ?)").bind(me, other.id, t, text).run();
+      // Told at once through the other's inbox ("dm\t<from>": a LAIKA 3.6.9 asks for it then; older ones wait for
+      // their next ping, as before). Not kept for later: the ping brings it anyway.
+      try {
+        const who = await db.prepare("SELECT name FROM users WHERE id = ?").bind(me).first();
+        await env.INBOX.get(env.INBOX.idFromName("u" + other.id))
+          .fetch("https://inbox/push?" + new URLSearchParams({ from: String(me), line: "dm\t" + who.name, kind: "dm" }));
+      } catch (e) {}
       return ["OK"];
     }
     case "conv": {
@@ -402,6 +445,20 @@ async function profiles(cmd, q, request, env) {
           " GROUP BY code ORDER BY m DESC LIMIT " + TOP_GAMES;
         const top = period === "a" ? await db.prepare(sql("online_week")).all()
           : await db.prepare(sql("online_week WHERE week >= ?")).bind(period === "w" ? wk : wk - 3).all();
+        // MAX(game) picked "Super Smash Bros" over "Smash Remix 2.0.1" for the same ROM (a console sending its
+        // header's name): each game's name chosen here - with a version number first, then mixed case, then the most sent.
+        const codes = top.results.map((r) => r.code);
+        if (codes.length) {
+          const { results: names } = await db.prepare("SELECT code, game, COUNT(*) AS n FROM online_week WHERE code IN (" +
+            codes.map(() => "?").join(",") + ") GROUP BY code, game").bind(...codes).all();
+          const best = new Map();
+          for (const r of names) {
+            const score = (/\d+\.\d/.test(r.game) ? 1e6 : 0) + (r.game !== r.game.toUpperCase() ? 1e5 : 0) + r.n;
+            const b = best.get(r.code);
+            if (!b || score > b.score) best.set(r.code, { score, game: r.game });
+          }
+          top.results.forEach((r) => { if (best.has(r.code)) r.game = best.get(r.code).game; });
+        }
         let last = new Map();
         if (period === "w") {
           const prev = await db.prepare(sql("online_week WHERE week = ?")).bind(wk - 1).all();
@@ -668,6 +725,15 @@ export class Inbox {
     }
     if (url.pathname === "/push") {
       const from = q.get("from") ?? "", line = q.get("line") ?? "";
+      if (q.get("kind") === "dm") {
+        // A message: said to the consoles listening now, nothing kept (no gap: the messages have their own).
+        for (const ws of this.alive()) {
+          try {
+            ws.send(line);
+          } catch (e) {}
+        }
+        return new Response("ok");
+      }
       if (Date.now() - (this.sent.get(from) ?? 0) < INVITE_GAP_MS) return new Response("busy");
       this.sent.set(from, Date.now());
       const open = this.alive();
