@@ -1354,9 +1354,11 @@ static OnlineKbd s_qcKb;
 // The online window (BACK held in a room's game): over the running game - nobody's game stops for it - a few
 // settings that cost nothing and the ways out (NetWindowInput). The controller plays nothing while it shows, and
 // after it until its buttons are let go (the B that closed it is not the game's).
-enum { OW_RESUME, OW_VOLUME, OW_RUMBLE, OW_PERF, OW_CHAT, OW_PLAYERS, OW_ROOM, OW_LEAVE, OW_ROWS };
+enum { OW_RESUME, OW_VOLUME, OW_RUMBLE, OW_CONTROLS, OW_PERF, OW_CHAT, OW_PLAYERS, OW_ROOM, OW_LEAVE, OW_ROWS };
 static int s_owOpen, s_owSel, s_owSure, s_owChanged, s_owLeave, s_owMute;   // s_owLeave: 1 the room's lobby, 2 the ROM list
 static WORD s_owPrev;
+static UiMenu s_owCtl;                        // the online window's Controls page (3.6.9), s_owCtlOn while it shows
+static int s_owCtlOn;
 static int s_owPerfWas;                      // the performance box's items before it was hidden here
 static const Config *s_owCfg;                // the game's settings (its values drawn)
 static int s_netShowChat = 1, s_netShowPlayers = 1;   // Config::netChatShow / netPlayersShow for this game
@@ -4409,6 +4411,7 @@ static void TakeManualScreenshot(H64System *sys, H64Renderer *renderer)
 // ---- The online window (BACK held in a room's game; see s_owOpen) ----
 static void NetWindowOpen(const Config *c)
 {
+    s_owCtlOn = 0;
     s_owCfg = c;
     s_owOpen = 1;
     s_owSel = OW_RESUME;
@@ -4457,6 +4460,19 @@ static void NetWindowInput(Config *c)
     int lr;
     s_owPrev = b;
     down |= QcStickDirs();
+    if (s_owCtlOn)
+    {
+        // The Controls page over the running game: its own input; B leaves it (back to the window), the mapping kept for
+        // all games.
+        SettingsInput(&s_owCtl, c, 0, down);
+        if (s_owCtl.page != UI_PAGE_CONTROLS)
+        {
+            s_owCtlOn = 0;
+            if (s_settingsPath[0] && !ConfigWriteMenuKeys(c, s_settingsPath, 1)) H64_WARN("[main] online controls: not saved");
+            s_owPrev = 0xFFFF;
+        }
+        return;
+    }
     if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) { NetWindowClose(c, 0); return; }
     if (down & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN))
     {
@@ -4471,6 +4487,12 @@ static void NetWindowInput(Config *c)
     {
     case OW_RESUME:
         if (lr == 2) NetWindowClose(c, 0);
+        return;
+    case OW_CONTROLS:
+        if (lr != 2) return;
+        ControlsOnlineOpen(&s_owCtl, c);
+        s_owCtlOn = 1;
+        xb_audio_ui_sound(XB_SFX_SELECT);
         return;
     case OW_VOLUME:
     case OW_RUMBLE:
@@ -4515,8 +4537,9 @@ static void NetWindowInput(Config *c)
 // Drawn over the running game (NetOverlayDraw): a panel in the middle, its rows, the values with their arrows.
 static void NetWindowDraw(void)
 {
-    static const int labels[OW_ROWS] = { T_OW_RESUME, T_OW_VOLUME, T_RUMBLE, T_PERF_OVERLAY, T_OW_CHAT, T_OW_PLAYERS, T_BACK_TO_ROOM, T_OW_LEAVE };
+    static const int labels[OW_ROWS] = { T_OW_RESUME, T_OW_VOLUME, T_RUMBLE, T_CONTROLS, T_PERF_OVERLAY, T_OW_CHAT, T_OW_PLAYERS, T_BACK_TO_ROOM, T_OW_LEAVE };
     const Config *c = s_owCfg;
+    if (s_owCtlOn) { UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(150, 6, 7, 12)); UiMenuDraw(&s_owCtl); return; }   // its Controls page
     const float w = 500, rowH = 50, h = 124 + OW_ROWS * rowH + 56, x = (UI_WIDTH - w) * 0.5f, y = (UI_HEIGHT - h) * 0.5f;
     int k;
     UiPanel(x, y, w, h, 22);

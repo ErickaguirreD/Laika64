@@ -1136,7 +1136,10 @@ static void result_free(ArtResult *r)
 // each PNG every time it was shown made the cartridges view slow and the selection's late. Kept scaled
 // as they are drawn: a header (the PNG's size, to know it is that one's), the picture, its glow.
 #define RAW_MAGIC 0x4C523031u   // "LR01"
-static const char *const s_kindRaw[ART_KIND_COUNT] = { "", "", "", "", "box3d.raw", "cart.raw" };
+static const char *const s_kindRaw[ART_KIND_COUNT] = { "", "", "", "logo.raw", "box3d.raw", "cart.raw" };
+// The pictures kept with their alpha (raw): the 3D box, the cartridge and the logo (in DXT1 its transparent
+// part came out black: 3.6.9).
+#define ART_KEEPS_ALPHA(k) (ART_KIND_VIEW_ONLY(k) || (k) == ART_KIND_LOGO)
 
 static int raw_load(const char *key, int kind, const char *png, ArtResult *r)
 {
@@ -1544,9 +1547,9 @@ static void deliver(const std::string &path)
         // The packed copy when there is one (one read, ready for the GPU; the 3D box's and the
         // cartridge's: their own, raw_load), else the PNG: decoded, scaled, compressed and packed
         // for next time.
-        if (ART_KIND_VIEW_ONLY(kind) && raw_load(id->key, kind, png, &r))
+        if (ART_KEEPS_ALPHA(kind) && raw_load(id->key, kind, png, &r))
             ;
-        else if (!pak_load(id->key, kind, png, &r) && file_read(png, &data, &len, ART_MAX_PNG))
+        else if ((ART_KEEPS_ALPHA(kind) || !pak_load(id->key, kind, png, &r)) && file_read(png, &data, &len, ART_MAX_PNG))
         {
             int w, h;
             u8 *px = h64_png_decode(data, len, &w, &h, ART_MAX_PIXELS);
@@ -1558,7 +1561,7 @@ static void deliver(const std::string &path)
                 rgba = h64_image_scale(px, w, h, r.coverW, r.coverH);
                 r.glow = h64_image_scale(px, w, h, ART_GLOW_W, ART_GLOW_H);
                 free(px);
-                if (rgba && ART_KIND_VIEW_ONLY(kind))
+                if (rgba && ART_KEEPS_ALPHA(kind))
                 {
                     r.cover = rgba;   // its alpha kept: not compressed, kept raw
                     raw_save(id->key, kind, png, &r);

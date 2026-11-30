@@ -51,6 +51,28 @@ void ConfigResCurrent(const Config *c, u32 *w, u32 *h, int *wide)
     ConfigResSize(*wide, *wide ? c->res169 : c->res43, w, h);
 }
 
+static int *view_field(Config *c, int k)
+{
+    int *const f[CONFIG_VIEW_FIELDS] = { &c->artKind, &c->videoBackdrop, &c->gameBackdrop, &c->previewVideo, &c->artCycle, &c->hideHints, &c->gameMusic,
+                                         &c->videoFx, &c->videoOpacity };
+    return f[k];
+}
+
+void ConfigViewStore(Config *c)
+{
+    int k;
+    if (c->browserDesign < 0 || c->browserDesign >= CONFIG_VIEWS) return;
+    for (k = 0; k < CONFIG_VIEW_FIELDS; k++) c->viewSet[c->browserDesign][k] = *view_field(c, k);
+    c->viewHave[c->browserDesign] = 1;
+}
+
+void ConfigViewLoad(Config *c)
+{
+    int k;
+    if (c->browserDesign < 0 || c->browserDesign >= CONFIG_VIEWS || !c->viewHave[c->browserDesign]) return;
+    for (k = 0; k < CONFIG_VIEW_FIELDS; k++) *view_field(c, k) = c->viewSet[c->browserDesign][k];
+}
+
 void ConfigDefaults(Config *c)
 {
     strcpy(c->mode, "play");
@@ -165,6 +187,8 @@ void ConfigDefaults(Config *c)
     c->gameBackdrop = 0;
     c->videoBackdrop = 0;
     c->hideHints = 0;
+    c->videoFx = 0;
+    c->videoOpacity = 3;
     c->notify = 15;
     c->texFilter = 1;
     c->hiTex = 1;
@@ -236,6 +260,19 @@ int ConfigParseFile(Config *c, const char *path)
         if (!strcmp(line, "artbg")) c->artBackground = atoi(eq + 1);
         if (!strcmp(line, "previewvideo")) c->previewVideo = atoi(eq + 1) ? 1 : 0;
         if (!strcmp(line, "artcycle")) c->artCycle = atoi(eq + 1) ? 1 : 0;
+        if (!strcmp(line, "videofx")) c->videoFx = atoi(eq + 1) < 0 || atoi(eq + 1) > 6 ? 0 : atoi(eq + 1);
+        if (!strcmp(line, "videoop")) c->videoOpacity = atoi(eq + 1) < 0 || atoi(eq + 1) > 3 ? 3 : atoi(eq + 1);
+        if (!strncmp(line, "view", 4) && line[4] >= '0' && line[4] <= '9')
+        {
+            // one view's own settings (ConfigViewStore)
+            const int d = atoi(line + 4);
+            int v[CONFIG_VIEW_FIELDS] = { 0, 0, 0, 1, 1, 0, 0, 0, 3 }, k;
+            if (d >= 0 && d < CONFIG_VIEWS && sscanf(eq + 1, "%d,%d,%d,%d,%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8]) >= 7)
+            {
+                for (k = 0; k < CONFIG_VIEW_FIELDS; k++) c->viewSet[d][k] = v[k];
+                c->viewHave[d] = 1;
+            }
+        }
         if (!strcmp(line, "gamemusic")) c->gameMusic = atoi(eq + 1) ? 1 : 0;
         if (!strcmp(line, "previewsound")) c->previewSound = atoi(eq + 1) ? 1 : 0;
         if (!strcmp(line, "videobg")) c->videoBackdrop = atoi(eq + 1) < 0 ? 0 : atoi(eq + 1) > 2 ? 2 : atoi(eq + 1);   // 2: without its sound
@@ -525,7 +562,21 @@ int ConfigWriteMenuKeys(const Config *c, const char *path, int withLastRom)
     if (withLastRom) fprintf(f, "wallcustom=%d\nuisoundstyle=%d\nartkind=%d\n", c->wallCustom, c->uiSoundStyle, c->artKind);
     if (withLastRom) fprintf(f, "previewvideo=%d\npreviewsound=%d\nvideobg=%d\nhidehints=%d\nnotify=%d\n", c->previewVideo, c->previewSound, c->videoBackdrop,
                              c->hideHints, c->notify);
-    if (withLastRom) fprintf(f, "artcycle=%d\ngamemusic=%d\n", c->artCycle, c->gameMusic);
+    if (withLastRom) fprintf(f, "artcycle=%d\ngamemusic=%d\nvideofx=%d\nvideoop=%d\n", c->artCycle, c->gameMusic, c->videoFx, c->videoOpacity);
+    if (withLastRom)
+    {
+        // each view's own settings: the one shown as it is now, the others as they were left
+        int d;
+        for (d = 0; d < CONFIG_VIEWS; d++)
+        {
+            const int cur = d == c->browserDesign;
+            if (!cur && !c->viewHave[d]) continue;
+            if (cur) fprintf(f, "view%d=%d,%d,%d,%d,%d,%d,%d,%d,%d\n", d, c->artKind, c->videoBackdrop, c->gameBackdrop, c->previewVideo, c->artCycle, c->hideHints, c->gameMusic,
+                             c->videoFx, c->videoOpacity);
+            else fprintf(f, "view%d=%d,%d,%d,%d,%d,%d,%d,%d,%d\n", d, c->viewSet[d][0], c->viewSet[d][1], c->viewSet[d][2], c->viewSet[d][3], c->viewSet[d][4], c->viewSet[d][5], c->viewSet[d][6],
+                         c->viewSet[d][7], c->viewSet[d][8]);
+        }
+    }
     if (withLastRom && c->ssUser[0]) fprintf(f, "ssuser=%s\nsspass=%s\n", c->ssUser, c->ssPass);
     fprintf(f, "uifont=%d\ncolorstyle=%d\n", c->uiFont, c->colorStyle);
     {

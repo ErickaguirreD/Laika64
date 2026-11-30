@@ -16,6 +16,9 @@
 enum { HK_SAVE = 0, HK_LOAD, HK_SLOT_PREV, HK_SLOT_NEXT, HK_SHOT, HK_COUNT };
 #define HK_LT (1u << 16)   // a trigger past half way
 #define HK_RT (1u << 17)
+#define CONFIG_VIEWS 12        // browser layouts that keep their own settings (xb_menu.cpp BD_COUNT and some room)
+#define CONFIG_VIEW_FIELDS 9
+
 struct Config
 {
     char mode[32];      // mode=play|jittest
@@ -122,6 +125,12 @@ struct Config
     int gameBackdrop;   // gamebg=0|1: a picture from the selected game behind the game list, in every view (default 0)
     int videoBackdrop;  // videobg=0|1: the selected game's preview video there instead of over its picture (default 0; not with gamebg)
     int hideHints;      // hidehints=0|1: the ROM list without its button prompts at the bottom (default 0)
+    int videoFx;        // videofx=0..6: the background video's filter - none, saturated, CRT, black and white, sepia, VHS, scanlines (3.6.9)
+    int videoOpacity;   // videoop=0..3: its opacity 25, 50, 75, 100 % (default 3)
+    // Each view's own settings (3.6.9: one view's changes no longer change the others): view<N>=<artKind>,<videoBackdrop>,
+    // <gameBackdrop>,<previewVideo>,<artCycle>,<hideHints>,<gameMusic> for browserDesign N; viewHave[N] once it has some.
+    int viewSet[CONFIG_VIEWS][CONFIG_VIEW_FIELDS];
+    int viewHave[CONFIG_VIEWS];
     int notify;         // notify=bits: the online news shown (1 new rooms, 2 friends online, 4 messages) and 8 the controller
                         // vibrating with them (default 15: all)
     int wallRecommend;  // wallrec=1: the background shows one of your games at a time, its big cover and what it is about
@@ -208,6 +217,10 @@ void ConfigResSize(int wide, int index, u32 *w, u32 *h);
 void ConfigResCurrent(const Config *c, u32 *w, u32 *h, int *wide);
 
 void ConfigDefaults(Config *c);
+// The settings of the view shown (Config::browserDesign): kept in its own place (store), or that place's taken back (load:
+// nothing when the view has none of its own yet - it starts with the ones of the view before).
+void ConfigViewStore(Config *c);
+void ConfigViewLoad(Config *c);
 // Applies the key=value lines of a file over *c. Returns 0 when the file is missing.
 int ConfigParseFile(Config *c, const char *path);
 // What the performance box can show (Config::perfItems), in its order.

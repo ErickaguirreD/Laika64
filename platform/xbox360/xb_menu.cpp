@@ -721,6 +721,14 @@ static float s_menuSlide;
 
 static float ease_out(float t) { if (t <= 0) return 0; if (t >= 1) return 1; t = 1 - t; return 1 - t * t * t; }
 
+// A time played as the online lists show it: "25 min" under an hour (it said "0 h"), else "3 h" (3.6.9).
+static void play_time_text(char *out, size_t size, int minutes)
+{
+    if (minutes < 60) _snprintf(out, size - 1, Tr(T_ONLINE_PLAY_MIN), minutes < 0 ? 0 : minutes);
+    else _snprintf(out, size - 1, Tr(T_TOP_HOURS), (minutes + 30) / 60);
+    out[size - 1] = 0;
+}
+
 // ---- Settings, big icons style (Interface > Settings style; inspired by Kodi) ----
 // The main page as tiles with big icons; each other list page as a side bar (the
 // logo, the page's name, the main page's sections with the one open lit) and its
@@ -1956,6 +1964,8 @@ static void browser_footer(int empty)
 }
 static int s_gameBg;                 // Config::gameBackdrop (ui_from_config)
 static int s_videoBg;                // Config::videoBackdrop: the video behind every view, not over the game's picture
+static int s_videoFx, s_videoOp = 3; // Config::videoFx, videoOpacity: its filter and opacity (ui_from_config)
+static void preview_apply(const Config *c);   // with the preview, below
 // The language the games' descriptions are asked in (Interface > Translate descriptions).
 static const char *art_lang(const Config *c) { return c->descTranslate ? LangCode(LangGet()) : "en"; }
 static int s_catsPage, s_catEditPage;   // Interface > Categories, and one category being made or changed
@@ -2355,6 +2365,8 @@ static void ui_from_config(const Config *c)
     s_cover3d = c->artKind == CONFIG_ART_BOX3D;
     s_gameBg = c->gameBackdrop;
     s_videoBg = c->videoBackdrop && !c->gameBackdrop;
+    s_videoFx = c->videoFx;
+    s_videoOp = c->videoOpacity;
     s_hideHints = c->hideHints;
     OnlineSetNotify(c->notify | (c->updateCheck ? 16 : 0));
     UiSetFont(c->uiFont);
@@ -2762,7 +2774,12 @@ static int interface_input(UiMenu *m, Config *c, WORD down)
     if (m->sel == I_DESIGN && (dir || (down & XINPUT_GAMEPAD_A)))
     {
         if (!dir) dir = 1;
+        ConfigViewStore(c);   // each view its own settings (3.6.9)
         c->browserDesign = ((c->browserDesign >= 0 && c->browserDesign < BD_COUNT ? c->browserDesign : 0) + dir + BD_COUNT) % BD_COUNT;
+        ConfigViewLoad(c);
+        s_gameBg = c->gameBackdrop;
+        s_videoBg = c->videoBackdrop && !c->gameBackdrop;
+        preview_apply(c);
         settings_values(m, c);
         return SET_CHANGED;
     }
@@ -2853,6 +2870,7 @@ static int interface_input(UiMenu *m, Config *c, WORD down)
         if (c->gameBackdrop) c->videoBackdrop = 0;   // one or the other behind the views
         s_gameBg = c->gameBackdrop;   // the list behind shows it at once
         s_videoBg = c->videoBackdrop;
+        preview_apply(c);             // (the video's sound as it is now)
         settings_values(m, c);
         return SET_CHANGED;
     }
@@ -2865,6 +2883,7 @@ static int interface_input(UiMenu *m, Config *c, WORD down)
         if (c->videoBackdrop) { c->gameBackdrop = 0; c->previewVideo = 1; c->gameMusic = 0; }
         s_gameBg = c->gameBackdrop;
         s_videoBg = c->videoBackdrop;
+        preview_apply(c);   // the videos on at once (they only came after leaving the menu: 3.6.9)
         settings_values(m, c);
         return SET_CHANGED;
     }
@@ -2948,6 +2967,26 @@ static int notify_input(UiMenu *m, Config *c, WORD down)
 // when there is none) - and whether missing pictures are downloaded.
 enum { IM_KIND = 0, IM_DOWNLOAD, IM_EXTRAS, IM_BACKGROUND, IM_VIDEO, IM_MUSIC, IM_CYCLE, IM_BOX3D, IM_SSACCOUNT };
 static const int s_artKindLabels[CONFIG_ART_COUNT] = { T_KIND_BOX2D, T_KIND_BOX3D, T_KIND_SNAP, T_KIND_TITLE, T_KIND_LOGO, T_KIND_CART };
+// The kinds of picture offered (3.6.9: ScreenScraper's 3D box a kind of its own, after the 3D box drawn from the cover):
+// a step through them, and the one now.
+#define ART_CHOICES (CONFIG_ART_COUNT + 1)
+static int art_choice(const Config *c)
+{
+    const int k = c->artKind >= 0 && c->artKind < CONFIG_ART_COUNT ? c->artKind : 0;
+    return k <= CONFIG_ART_BOX3D ? k + (k == CONFIG_ART_BOX3D && c->artBox3dSs) : k + 1;
+}
+static void art_choice_set(Config *c, int n)
+{
+    n = (n % ART_CHOICES + ART_CHOICES) % ART_CHOICES;
+    c->artKind = n <= CONFIG_ART_BOX3D ? n : n == CONFIG_ART_BOX3D + 1 ? CONFIG_ART_BOX3D : n - 1;
+    if (n == CONFIG_ART_BOX3D) c->artBox3dSs = 0;
+    else if (n == CONFIG_ART_BOX3D + 1) c->artBox3dSs = 1;
+}
+static const char *art_choice_name(const Config *c)
+{
+    const int n = art_choice(c);
+    return Tr(n == CONFIG_ART_BOX3D + 1 ? T_KIND_BOX3D_SS : s_artKindLabels[n <= CONFIG_ART_BOX3D ? n : n - 1]);
+}
 
 // The worker's kind of picture for Config::artKind, the same in every view (none forces its own: the
 // cartridges' shelf shows the picture chosen on its label, the 3D boxes' floor the box made from it).
@@ -2961,7 +3000,7 @@ static int art_kind_of(const Config *c)
 
 static void images_values(UiMenu *m, const Config *c)
 {
-    sprintf(m->value[IM_KIND], "< %s >", Tr(s_artKindLabels[c->artKind >= 0 && c->artKind < CONFIG_ART_COUNT ? c->artKind : 0]));
+    sprintf(m->value[IM_KIND], "< %s >", art_choice_name(c));
     sprintf(m->value[IM_DOWNLOAD], "%s", toggle(c->artDownload));
     sprintf(m->value[IM_EXTRAS], "%s", toggle(c->artDownload && c->artExtras));
     sprintf(m->value[IM_BACKGROUND], "%s", toggle(c->artDownload && c->artBackground));
@@ -3022,6 +3061,7 @@ static int images_input(UiMenu *m, Config *c, WORD down)
         // Only the sound of the selected game's video: off (and not to be turned on) while the videos are on.
         if (c->previewVideo) { xb_audio_ui_sound(XB_SFX_ERROR); return SET_NONE; }
         c->gameMusic = !c->gameMusic;
+        preview_apply(c);   // the music on or off at once
         images_values(m, c);
         return SET_CHANGED;
     }
@@ -3037,12 +3077,13 @@ static int images_input(UiMenu *m, Config *c, WORD down)
         // The selected game's video in the list's card (downloaded with the other pictures). On: the game's music alone off.
         c->previewVideo = !c->previewVideo;
         if (c->previewVideo) c->gameMusic = 0;
+        preview_apply(c);   // at once, as the view panel's
         images_values(m, c);
         return SET_CHANGED;
     }
     if (m->sel == IM_KIND)
     {
-        c->artKind = ((c->artKind >= 0 && c->artKind < CONFIG_ART_COUNT ? c->artKind : 0) + (dir ? dir : 1) + CONFIG_ART_COUNT) % CONFIG_ART_COUNT;
+        art_choice_set(c, art_choice(c) + (dir ? dir : 1));
         ui_from_config(c);   // the 3D box at once; another picture when the list is back
         images_values(m, c);
         return SET_CHANGED;
@@ -5181,8 +5222,11 @@ struct ControlsState
     int trigPrev;        // LT (1) and RT (2) held at the last look (ctl_triggers)
     char msg[160];       // a short note under the panel ("D-pad up set")
     DWORD msgAt;
+    int online;          // opened from the online window (ControlsOnlineOpen): the buttons only
 };
 static ControlsState s_ctl;
+// Not shown in an online game's controls (ControlsOnlineOpen): the calibration, the screenshot combo, the vibration.
+#define CTL_HIDDEN(item) (s_ctl.online && ((item) == C_CALIB || (item) == C_SHOTCOMBO || (item) == C_RUMBLE))
 enum { AUTO_ASK = 1, AUTO_RUN };
 
 // The items (the N64 buttons first), and where each one is shown.
@@ -5264,7 +5308,7 @@ static void ctl_move(UiMenu *m, WORD down)
         int c2;
         float r2, d;
         ctl_place(s_ctlOrder[i], &c2, &r2);
-        if (c2 != col || i == m->sel) continue;
+        if (c2 != col || i == m->sel || CTL_HIDDEN(s_ctlOrder[i])) continue;
         if (dy)
         {
             // The nearest one that way; none: the far end the other way.
@@ -5296,7 +5340,15 @@ static void controls_open(UiMenu *m, Config *c)
     s_ctl.autoMode = 0;
     s_ctl.msg[0] = 0;
     s_ctl.trigPrev = 3;   // a trigger already held when the page opens does not count
+    s_ctl.online = 0;
     if (s_ctl.player < 0 || s_ctl.player > 3) s_ctl.player = 0;
+}
+
+// The Controls page from an online game's window (3.6.9): drawn over the running game, its buttons only.
+void ControlsOnlineOpen(UiMenu *m, Config *c)
+{
+    controls_open(m, c);
+    s_ctl.online = 1;
 }
 
 static void ctl_note(const char *text)
@@ -5512,6 +5564,7 @@ static int controls_input(UiMenu *m, Config *c, WORD down)
     map = &c->padMap[s_ctl.player];
     trig = ctl_triggers();   // every frame, so a trigger used as an input while capturing is not taken as a press later
     if (s_ctl.capturing) return controls_capture();
+    if (CTL_HIDDEN(s_ctlOrder[m->sel]) && (down & XINPUT_GAMEPAD_A)) down &= ~(WORD)XINPUT_GAMEPAD_A;   // (not there online)
     if (s_ctl.autoMode == AUTO_ASK)
     {
         // "Start auto setup?": A starts it on the first button, B leaves it.
@@ -5928,6 +5981,7 @@ static void controls_draw(const UiMenu *m)
     {
         int item = s_ctlOrder[i], s = i == m->sel;
         float cx, cy;
+        if (CTL_HIDDEN(item)) continue;
         ctl_place(item, &col, &row);
         cx = ctl_col_x(col);
         cy = ctl_row_y(row) + CTL_ROW * 0.5f;
@@ -15484,7 +15538,7 @@ static int online_top_games(IDirect3DDevice9 *dev, const int *labels, int tabs, 
                 sprintf(t, "%d", k + 1);
                 UiText(UI_BOLD, 16, cx + 32, cy + 32, D3DCOLOR_ARGB(255, 30, 26, 20), t, UI_CENTER);
                 online_game_line(cx + 14, cy + 152, cw - 28, 15, NULL, g->game.c_str(), UI_COL_TEXT);
-                _snprintf(t, sizeof(t) - 1, Tr(T_TOP_HOURS), (g->minutes + 30) / 60);
+                play_time_text(t, sizeof(t), g->minutes);
                 t[sizeof(t) - 1] = 0;
                 {
                     const float hw = UiText(UI_BOLD, 22, cx + 14, cy + 186, medal[k], t, UI_LEFT);
@@ -15516,7 +15570,7 @@ static int online_top_games(IDirect3DDevice9 *dev, const int *labels, int tabs, 
                 _snprintf(t, sizeof(t) - 1, Tr(T_TOP_PLAYERS), g->players);
                 t[sizeof(t) - 1] = 0;
                 UiText(UI_REGULAR, 12, rx + 90, ry + 35, UI_COL_TEXT3, t, UI_LEFT);
-                _snprintf(t, sizeof(t) - 1, Tr(T_TOP_HOURS), (g->minutes + 30) / 60);
+                play_time_text(t, sizeof(t), g->minutes);
                 t[sizeof(t) - 1] = 0;
                 UiText(UI_BOLD, 15, rx + rw - 40, ry + 24, UI_COL_TEXT, t, UI_RIGHT);
                 if (period == 0)
@@ -17759,7 +17813,7 @@ static int online_play_run(IDirect3DDevice9 *dev)
                         UiTextFit(UI_REGULAR, 12, bw - 12, g->game.c_str(), fit, sizeof(fit));
                         UiText(UI_REGULAR, 12, bx + bw * 0.5f, cy + 112, UI_COL_TEXT2, fit, UI_CENTER);
                     }
-                    _snprintf(t, sizeof(t) - 1, Tr(T_TOP_HOURS), (g->minutes + 30) / 60);
+                    play_time_text(t, sizeof(t), g->minutes);
                     t[sizeof(t) - 1] = 0;
                     {
                         const float tw = UiTextWidth(UI_BOLD, 11, t) + 12;
@@ -18003,7 +18057,8 @@ static int online_play_run(IDirect3DDevice9 *dev)
             else if (idle >= ONLINE_IDLE_SLOW_MS && lage)
             {
                 char t[80];
-                _snprintf(t, sizeof(t) - 1, Tr(T_ONLINE_UPDATED_AGO), (int)(lage / 1000));
+                if (lage >= 60000) _snprintf(t, sizeof(t) - 1, Tr(T_ONLINE_UPDATED_MIN), (int)(lage / 60000));   // (minutes after the first one)
+                else _snprintf(t, sizeof(t) - 1, Tr(T_ONLINE_UPDATED_AGO), (int)(lage / 1000));
                 t[sizeof(t) - 1] = 0;
                 UiText(UI_REGULAR, 14, UI_WIDTH - UI_SAFE_X, UI_HEIGHT - 70, UI_COL_TEXT3, t, UI_RIGHT);
             }
@@ -20233,7 +20288,7 @@ static int online_social(IDirect3DDevice9 *dev, int section, int *tabMove)
                         _snprintf(t, sizeof(t), "%d", u->pos);
                         if (u->pos >= 1 && u->pos <= 3) { UiCircle(px + 30, ry + 23, 12, medal[u->pos - 1]); UiText(UI_BOLD, 13, px + 30, ry + 23, D3DCOLOR_ARGB(255, 30, 26, 20), t, UI_CENTER); }
                         else UiText(UI_BOLD, 14, px + 30, ry + 23, UI_COL_TEXT2, t, UI_CENTER);
-                        _snprintf(t, sizeof(t) - 1, Tr(T_TOP_HOURS), (u->minutes + 30) / 60);
+                        play_time_text(t, sizeof(t), u->minutes);
                         t[sizeof(t) - 1] = 0;
                         right -= UiText(UI_BOLD, 16, right, ry + 23, UI_COL_TEXT, t, UI_RIGHT) + 12;
                     }
@@ -20329,7 +20384,7 @@ static int online_social(IDirect3DDevice9 *dev, int section, int *tabMove)
                     {
                         const float bx0 = rx + 20 + j * (bw + 8);
                         UiRoundRect(bx0, py + 188, bw, 56, 12, D3DCOLOR_ARGB(14, 255, 255, 255), D3DCOLOR_ARGB(14, 255, 255, 255));
-                        if (j == 0) _snprintf(t, sizeof(t) - 1, Tr(T_TOP_HOURS), (st->minutes + 30) / 60);
+                        if (j == 0) play_time_text(t, sizeof(t), st->minutes);
                         else if (j == 1) _snprintf(t, sizeof(t) - 1, "#%d", st->rank);
                         else _snprintf(t, sizeof(t) - 1, "%d", st->games);
                         t[sizeof(t) - 1] = 0;
@@ -20681,12 +20736,12 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
         }
         if (sel == OH_PLAY && (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_Y)))
         {
-            // Play: A the recommended room (none: the lobby), X a room of one's own, Y every room (the lobby: the
-            // rooms, the chat, the players).
+            // Play: A always the lobby (every room, the chat, the players), X a room of one's own, Y the recommended
+            // room (none: the lobby too).
             std::string file;
             xb_audio_ui_sound(XB_SFX_SELECT);
             OnlineLobbyWatch(0, 0);   // (the screens it opens read their own; this one's again after)
-            if ((down & XINPUT_GAMEPAD_Y) || ((down & XINPUT_GAMEPAD_A) && pick < 0)) { if (online_play(dev)) return 1; }
+            if ((down & XINPUT_GAMEPAD_A) || ((down & XINPUT_GAMEPAD_Y) && pick < 0)) { if (online_play(dev)) return 1; }
             else if (down & XINPUT_GAMEPAD_X) { if (online_create(dev, &file) && online_lobby(dev, file)) return 1; }
             else
             {
@@ -20753,11 +20808,11 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                 online_ping_bars(sx, py + 150, 13, ms);
                 bx = tx;
                 {
-                    // A Join: a pill in the accent
+                    // Y Join: a pill in the accent (A is every room's: the lobby)
                     const float jw = UiTextWidth(UI_BOLD, 17, Tr(T_ONLINE_JOIN)) + 64;
                     UiRoundRect(bx, py + 172, jw, 40, 20, UI_COL_ACCENT_HI, UI_COL_ACCENT);
-                    UiCircle(bx + 22, py + 192, 12, D3DCOLOR_ARGB(240, 255, 255, 255));
-                    UiText(UI_BOLD, 13, bx + 22, py + 192, UI_COL_ACCENT, "A", UI_CENTER);
+                    UiCircle(bx + 22, py + 192, 12, D3DCOLOR_ARGB(255, 225, 170, 30));
+                    UiText(UI_BOLD, 13, bx + 22, py + 192, 0xFFFFFFFF, "Y", UI_CENTER);
                     UiText(UI_BOLD, 17, bx + 42, py + 192, UI_COL_TEXT, Tr(T_ONLINE_JOIN), UI_LEFT);
                     bx += jw + 16;
                 }
@@ -20769,8 +20824,16 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                 const float tx = px + 28;
                 const int live = OnlineServerState(NULL, NULL) == ONLINE_SRV_LIVE;
                 hub_icon_tile(UI_ICON_PLAY, tx + 26, py + 64, 52, iconCol[OH_PLAY], 1);
-                UiText(UI_BOLD, 24, tx + 74, py + 52, live ? D3DCOLOR_ARGB(255, 255, 190, 70) : UI_COL_TEXT, Tr(live ? T_SRV_LIVE : T_ONLINE_ROOMS_NONE), UI_LEFT);
-                UiTextFit(UI_REGULAR, 15, heroW - 130, Tr(T_ONLINE_ROOMS_FIRST), fit, sizeof(fit));
+                // (rooms there, none to go straight into - with a password, full, cable only, a game not here: said so)
+                if (!live && !rooms.empty())
+                {
+                    if (rooms.size() == 1) _snprintf(t, sizeof(t) - 1, "%s", Tr(T_ONLINE_ROOMS_C_1));
+                    else _snprintf(t, sizeof(t) - 1, Tr(T_ONLINE_ROOMS_C_N), (int)rooms.size());
+                    t[sizeof(t) - 1] = 0;
+                }
+                UiText(UI_BOLD, 24, tx + 74, py + 52, live ? D3DCOLOR_ARGB(255, 255, 190, 70) : UI_COL_TEXT,
+                       live ? Tr(T_SRV_LIVE) : rooms.empty() ? Tr(T_ONLINE_ROOMS_NONE) : t, UI_LEFT);
+                UiTextFit(UI_REGULAR, 15, heroW - 130, Tr(rooms.empty() || live ? T_ONLINE_ROOMS_FIRST : T_OHUB_ROOMS_LOCKED), fit, sizeof(fit));
                 UiText(UI_REGULAR, 15, tx + 74, py + 80, UI_COL_TEXT2, fit, UI_LEFT);
                 UiFooter(tx, py + 170, Tr(T_OHUB_PLAY_NONE));
             }
@@ -20950,7 +21013,7 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                                           D3DCOLOR_ARGB(255, 110, 190, 255), 0) + 6;
                     if (hack) online_chip(cx, ry + 37, Tr(T_ROMKIND_HACK), D3DCOLOR_ARGB(255, 200, 150, 255), 0);
                 }
-                _snprintf(tx2, sizeof(tx2) - 1, Tr(T_TOP_HOURS), (g->minutes + 30) / 60);
+                play_time_text(tx2, sizeof(tx2), g->minutes);
                 tx2[sizeof(tx2) - 1] = 0;
                 UiText(UI_BOLD, 18, px + pw - 92, ry + 17, UI_COL_TEXT, tx2, UI_RIGHT);
                 _snprintf(tx2, sizeof(tx2) - 1, Tr(T_TOP_PLAYERS), g->players);
@@ -21551,9 +21614,12 @@ static void view_cover(const ArtView *v, float x, float y, float w, float h, flo
 static void box_fit(const ArtView *v, float maxW, float maxH, float *w, float *h);   // with the 3D boxes view
 
 // A game shown as a 3D box (Game images > 3D box): the box art made a box, or ScreenScraper's 3D box.
+// A picture drawn cut out in the layouts' rooms (no dark card behind it, its glow round its own outline): the 3D box,
+// and the pictures with their alpha - ScreenScraper's cartridge and the logo (on a card they showed a black box: 3.6.9).
 static int view_is_3d(const ArtView *v)
 {
-    return v && v->cover && ((s_cover3d && v->shownKind == ART_KIND_BOX) || v->shownKind == ART_KIND_BOX3D);
+    return v && v->cover && ((s_cover3d && v->shownKind == ART_KIND_BOX) || v->shownKind == ART_KIND_BOX3D ||
+                             v->shownKind == ART_KIND_CART || v->shownKind == ART_KIND_LOGO);
 }
 
 // Where it stands in a room of the layout: as the 3D boxes view draws it, its own proportions (not
@@ -21562,11 +21628,12 @@ static void view_box_rect(const ArtView *v, float x, float y, float w, float h, 
 {
     box_fit(v, w, h, bw, bh);
     *bx = x + (w - *bw) * 0.5f;
-    *by = y + h - *bh;
+    *by = v->shownKind == ART_KIND_LOGO ? y + (h - *bh) * 0.5f : y + h - *bh;   // a logo in the middle, the boxes standing
 }
 
 // The selection's glow round a game's picture in a room of the layout: round the 3D box itself when it shows one (its
 // outline, as the 3D boxes view glows it), else round the room (its glow and ring, `pad` out from it).
+static void cart_select(float x, float y, float w, float h, float a, IDirect3DTexture9 *mask, int texW, int texH);   // with the cartridges
 static void view_sel_glow(const ArtView *v, float x, float y, float w, float h, float pad, float r, float a)
 {
     if (view_is_3d(v))
@@ -21574,6 +21641,8 @@ static void view_sel_glow(const ArtView *v, float x, float y, float w, float h, 
         float bx, by, bw, bh;
         view_box_rect(v, x, y, w, h, &bx, &by, &bw, &bh);
         if (v->shownKind == ART_KIND_BOX) box_glow(bx, by, bw, bh, 18, SEL_GLOW(a * 0.55f));
+        else if (v->shownKind == ART_KIND_CART && v->mask) cart_select(bx, by, bw, bh, a, v->mask, v->coverW, v->coverH);   // round the cartridge
+        else if (v->shownKind == ART_KIND_LOGO) UiShadow(bx + bw * 0.08f, by + bh * 0.1f, bw * 0.84f, bh * 0.8f, bh * 0.4f, 26, SEL_GLOW(a * 0.45f));   // a soft light behind it (the floor's line showed under it)
         else UiShadow(bx + bw * 0.1f, by + bh - 8, bw * 0.8f, 16, 8, 18, SEL_RING(a * 0.5f));   // (its outline unknown: on the floor)
         return;
     }
@@ -21703,7 +21772,7 @@ static void views_take(IDirect3DDevice9 *dev)
         {
             // The 3D boxes' and cartridges' pictures keep their alpha (RGBA, not DXT1: 7 times the
             // memory, with the cartridge's glow): fewer of them kept, the least recently drawn going.
-            const int keep = ART_KIND_VIEW_ONLY(ArtGetKind()) ? ART_VIEWS_RGBA : ART_VIEWS;
+            const int keep = ART_KIND_VIEW_ONLY(ArtGetKind()) || ArtGetKind() == ART_KIND_LOGO ? ART_VIEWS_RGBA : ART_VIEWS;   // (logos: raw too)
             int i, best = 0;
             for (i = 0; i < keep; i++)
             {
@@ -27059,7 +27128,8 @@ static float backdrop_video(const std::string &file)
         else s_pvLast.tex = NULL;
     }
     if (!tex) return 0;
-    UiImageFill(tex, 0, 0, UI_WIDTH, UI_HEIGHT, 0, tw, th, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), va));
+    // through the view's filter, at its opacity (3.6.9)
+    UiImageFillFx(tex, 0, 0, UI_WIDTH, UI_HEIGHT, 0, tw, th, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), va * (s_videoOp + 1) * 0.25f), s_videoFx);
     UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(110 * va), 8, 9, 14));
     UiRoundRect(0, 0, UI_WIDTH, 150, 0, D3DCOLOR_ARGB((int)(120 * va), 0, 0, 0), D3DCOLOR_ARGB(0, 0, 0, 0));
     UiRoundRect(0, 330, UI_WIDTH, UI_HEIGHT - 330, 0, D3DCOLOR_ARGB(0, 8, 9, 14), D3DCOLOR_ARGB((int)(200 * va), 8, 9, 14));
@@ -29677,7 +29747,7 @@ static void home_top_box(IDirect3DDevice9 *dev, float x, float y, float w, float
         if (bigBox) online_box(cover, cw, chh, x + 56, cy - 21, 62, 42, 5);
         else online_box(cover, cw, chh, x + 50, cy - 13, 38, 26, 4);
         version_split(g->game.c_str(), title, sizeof(title), ver, sizeof(ver));
-        _snprintf(tx, sizeof(tx) - 1, Tr(T_TOP_HOURS), (g->minutes + 30) / 60);
+        play_time_text(tx, sizeof(tx), g->minutes);
         tx[sizeof(tx) - 1] = 0;
         home_text(UI_BOLD, bigBox ? 18.0f : 14.0f, x + w - 24, cy, k == 0 ? D3DCOLOR_ARGB(255, 255, 196, 70) : UI_COL_TEXT, tx, UI_RIGHT, on, a);
         UiTextFit(UI_BOLD, bigBox ? 18.0f : 14.0f, w - (bigBox ? 130 : 96) - 70 - 90, title, fit, sizeof(fit));
@@ -30064,7 +30134,7 @@ static int s_homeNews;
 static void home_news_icon(int k, float cx, float cy)
 {
     // (the novelties in order: the animated avatars, the chat's emojis, the lobby, most played online, the logo and covers)
-    static const int icon[NEWS_COUNT] = { UI_ICON_PERSON, UI_ICON_CHAT, UI_ICON_FRIENDS, UI_ICON_TROPHY, UI_ICON_INTERFACE };
+    static const int icon[NEWS_COUNT] = { UI_ICON_PLAY, UI_ICON_FRIENDS, UI_ICON_CHAT, UI_ICON_SCANLINES, UI_ICON_CONTROLS };
     menu_icon(icon[k], cx, cy, D3DCOLOR_ARGB(255, 255, 255, 255));
 }
 
@@ -31262,7 +31332,7 @@ static void browser_pill(int kind, float at, int design)
 
 // ---- START in the game list: the View panel, on the right over the list, which goes on behind it and shows each
 // change at once (each one saved as it is made). The views' own settings: every view takes them as they are here.
-enum { VP_DESIGN = 0, VP_KIND, VP_BOX3D, VP_VIDEOBG, VP_GAMEBG, VP_PREVIEW, VP_CYCLE, VP_TRANSDESC, VP_HINTS, VP_COUNT };   // (the background effect: Interface's own page)
+enum { VP_DESIGN = 0, VP_KIND, VP_VIDEOBG, VP_VIDEOFX, VP_VIDEOOP, VP_GAMEBG, VP_PREVIEW, VP_CYCLE, VP_TRANSDESC, VP_HINTS, VP_COUNT };   // (the background effect: Interface's own page)
 static int s_vpSel;
 static float s_vpAt;
 
@@ -31272,9 +31342,17 @@ static void view_panel_row(const Config *c, int row, const char **name, const ch
     switch (row)
     {
     case VP_DESIGN: *name = Tr(T_DESIGN); *value = Tr(s_designLabels[c->browserDesign >= 0 && c->browserDesign < BD_COUNT ? c->browserDesign : 0]); break;
-    case VP_KIND: *name = Tr(T_GAME_IMAGES); *value = Tr(s_artKindLabels[c->artKind >= 0 && c->artKind < CONFIG_ART_COUNT ? c->artKind : 0]); break;
-    case VP_BOX3D: *name = Tr(T_ART_BOX3D_SS); *value = Tr(c->artBox3dSs ? T_ON : T_OFF); break;
+    case VP_KIND: *name = Tr(T_GAME_IMAGES); *value = art_choice_name(c); break;
     case VP_VIDEOBG: *name = Tr(T_VIDEO_BG); *value = Tr(!c->videoBackdrop || c->gameBackdrop ? T_OFF : c->videoBackdrop == 2 ? T_VIDEOBG_MUTE : T_VIDEOBG_SOUND); break;
+    case VP_VIDEOFX: *name = Tr(T_VIDEO_FX); *value = Tr(T_VFX_0 + (c->videoFx >= 0 && c->videoFx <= 6 ? c->videoFx : 0)); break;
+    case VP_VIDEOOP:
+    {
+        static char pct[8];
+        _snprintf(pct, sizeof(pct), "%d %%", ((c->videoOpacity >= 0 && c->videoOpacity <= 3 ? c->videoOpacity : 3) + 1) * 25);
+        *name = Tr(T_VIDEO_OP);
+        *value = pct;
+        break;
+    }
     case VP_GAMEBG: *name = Tr(T_GAME_BG); *value = Tr(c->gameBackdrop ? T_ON : T_OFF); break;
     case VP_PREVIEW: *name = Tr(T_PREVIEW_VIDEO); *value = Tr(c->previewVideo ? T_ON : T_OFF); break;
     case VP_CYCLE: *name = Tr(T_ART_CYCLE); *value = Tr(c->artCycle ? T_ON : T_OFF); break;
@@ -31295,9 +31373,14 @@ static int view_panel_input(IDirect3DDevice9 *dev, Config *c, const char *settin
     if (!dir) return 0;
     switch (s_vpSel)
     {
-    case VP_DESIGN: c->browserDesign = (c->browserDesign + dir + BD_COUNT) % BD_COUNT; r = 1; break;
-    case VP_KIND: c->artKind = ((c->artKind >= 0 && c->artKind < CONFIG_ART_COUNT ? c->artKind : 0) + dir + CONFIG_ART_COUNT) % CONFIG_ART_COUNT; break;
-    case VP_BOX3D: c->artBox3dSs = !c->artBox3dSs; break;
+    case VP_DESIGN:
+        // another view: this one's settings kept, that one's taken (each view its own: 3.6.9)
+        ConfigViewStore(c);
+        c->browserDesign = (c->browserDesign + dir + BD_COUNT) % BD_COUNT;
+        ConfigViewLoad(c);
+        r = 1;
+        break;
+    case VP_KIND: art_choice_set(c, art_choice(c) + dir); break;
     case VP_VIDEOBG:
     {
         // as Interface > Background videos: off, with its sound, without it; on, the pictures behind off
@@ -31306,6 +31389,8 @@ static int view_panel_input(IDirect3DDevice9 *dev, Config *c, const char *settin
         if (c->videoBackdrop) { c->gameBackdrop = 0; c->previewVideo = 1; c->gameMusic = 0; }
         break;
     }
+    case VP_VIDEOFX: c->videoFx = ((c->videoFx >= 0 && c->videoFx <= 6 ? c->videoFx : 0) + dir + 7) % 7; break;
+    case VP_VIDEOOP: c->videoOpacity = ((c->videoOpacity >= 0 && c->videoOpacity <= 3 ? c->videoOpacity : 3) + dir + 4) % 4; break;
     case VP_GAMEBG: c->gameBackdrop = !c->gameBackdrop; if (c->gameBackdrop) c->videoBackdrop = 0; break;
     case VP_PREVIEW: c->previewVideo = !c->previewVideo; if (c->previewVideo) c->gameMusic = 0; break;
     case VP_CYCLE: c->artCycle = !c->artCycle; break;
@@ -32142,7 +32227,11 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
         else if ((down & XINPUT_GAMEPAD_BACK) && s_romsTotal)
         {
             // BACK, "Interface view": the next layout (list, covers, big covers, carousel; Interfaz > Diseño), kept at once.
+            ConfigViewStore(c);   // each view its own settings (3.6.9)
             c->browserDesign = (c->browserDesign + 1) % BD_COUNT;
+            ConfigViewLoad(c);
+            ui_from_config(c);
+            preview_apply(c);
             viewAt = UiTime();   // it fades in (browser_view_veil), the covers arriving meanwhile
             pillKind = PILL_VIEW;   // its name at the top a moment
             pillAt = viewAt;

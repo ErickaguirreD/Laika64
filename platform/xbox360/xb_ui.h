@@ -142,6 +142,8 @@ void UiImage(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r
 // The same filling the box at its own proportions: a picture of imgW x imgH cut to the box's shape (its
 // middle kept), corners rounded by `r` (a video over a cover of another shape).
 void UiImageFill(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r, float imgW, float imgH, D3DCOLOR color);
+// The same through a filter (3.6.9: the background videos'): 0 none, 1 saturated, 2 CRT, 3 black and white, 4 sepia, 5 VHS, 6 scanlines.
+void UiImageFillFx(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r, float imgW, float imgH, D3DCOLOR color, int fx);
 // The reflection of a picture drawn at (x, y - h - gap, w, h): its lower part
 // (`frac` of it) upside down from y, tinted from `top` to `bottom` (fade the
 // alpha to 0 for a mirror floor).

@@ -101,6 +101,9 @@ void PerfStyleApply(const Config *c);
 void SettingsSetLangFile(const char *path);
 // The game is played online: the settings that would set this console apart are not shown.
 void SettingsSetOnline(int on);
+// The Controls page alone, from an online game's window (over the running game: nobody's game stops): its buttons
+// only - no calibration, screenshot combo or vibration. Then SettingsInput and UiMenuDraw each frame; B leaves its page.
+void ControlsOnlineOpen(UiMenu *m, Config *c);
 
 // A folder chosen among the drives' (game:, Hdd1:, Usb0: ...), opened at `start`: 1 and its
 // path in `out` ("Usb0:\\Games\\N64") when one is taken (Y), 0 when left (B).

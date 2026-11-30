@@ -81,7 +81,16 @@ static const char s_uiPs[] =
     "  float text = saturate((tex2D(atlas, t.xy).x - 0.5) * p.x + p.y);\n"
     "  float2 k = t.w > 0.0 ? float2(t.w, 1.0) : t.w < 0.0 ? float2(1.0, -t.w) : float2(1.0, 1.0);\n"
     "  float4 img = t.z > 1.5 ? tex2D(image, t.xy * k / (2.0 * p.xy) + 0.5) : float4(1.0, 1.0, 1.0, 1.0);\n"
-    "  return float4(col.rgb * img.rgb, col.a * img.a * (t.z > 0.5 && t.z < 1.5 ? text : shape));\n"
+    "  float lum = dot(img.rgb, float3(0.299, 0.587, 0.114));\n"
+    "  float2 nq = t.xy / max(p.xy, 1.0);\n"
+    "  float3 c = img.rgb;\n"
+    "  if (t.z > 2.5 && t.z < 3.5) c = saturate(lerp(lum.xxx, c, 1.8));\n"
+    "  if (t.z > 3.5 && t.z < 4.5) c = saturate(lerp(lum.xxx, c, 1.25) * 1.12) * (frac((t.y + p.y) / 3.0) > 0.66 ? 0.55 : 1.0) * saturate(1.3 - 0.5 * dot(nq, nq));\n"
+    "  if (t.z > 4.5 && t.z < 5.5) c = lum.xxx;\n"
+    "  if (t.z > 5.5 && t.z < 6.5) c = saturate(float3(lum * 1.08 + 0.04, lum * 0.90 + 0.02, lum * 0.70));\n"
+    "  if (t.z > 6.5 && t.z < 7.5) c = lerp(lum.xxx, c, 0.7) * 0.9 + 0.05;\n"
+    "  if (t.z > 7.5) c = c * (frac((t.y + p.y) / 2.0) > 0.5 ? 0.6 : 1.0);\n"
+    "  return float4(col.rgb * c, col.a * img.a * (t.z > 0.5 && t.z < 1.5 ? text : shape));\n"
     "}\n";
 
 static IDirect3DDevice9 *s_dev;
@@ -1561,6 +1570,11 @@ void UiImage(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r
 
 void UiImageFill(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r, float imgW, float imgH, D3DCOLOR color)
 {
+    UiImageFillFx(tex, x, y, w, h, r, imgW, imgH, color, 0);
+}
+
+void UiImageFillFx(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r, float imgW, float imgH, D3DCOLOR color, int fx)
+{
     float p[4], pad = 2.0f, hw = w * 0.5f, hh = h * 0.5f, ia, ba, crop = 0.0f;
     if (!s_dev || !tex || w <= 0 || h <= 0 || imgW <= 0 || imgH <= 0) return;
     if (r > hw) r = hw;
@@ -1574,7 +1588,7 @@ void UiImageFill(IDirect3DTexture9 *tex, float x, float y, float w, float h, flo
     s_dev->SetTexture(1, tex);
     p[0] = hw; p[1] = hh; p[2] = r; p[3] = 1.0f;
     // The pad around the box (its soft edge) samples a little outside the part shown: clamped by the sampler.
-    quad(x - pad, y - pad, x + w + pad, y + h + pad, -hw - pad, -hh - pad, hw + pad, hh + pad, 2.0f, crop, p, color, color);
+    quad(x - pad, y - pad, x + w + pad, y + h + pad, -hw - pad, -hh - pad, hw + pad, hh + pad, 2.0f + (fx > 0 && fx <= 6 ? fx : 0), crop, p, color, color);
     flush();
     s_dev->SetTexture(1, s_atlas);
 }
