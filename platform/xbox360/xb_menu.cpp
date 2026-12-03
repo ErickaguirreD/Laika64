@@ -8172,6 +8172,11 @@ static int server_words(char *title, size_t ts, char *line, size_t ls, D3DCOLOR 
         _snprintf(title, ts - 1, "%s", Tr(T_SRV_LIVE));
         if (back >= 0) _snprintf(line, ls - 1, Tr(T_SRV_LIVE_SUB), back / 60, back % 60);
         break;
+    case ONLINE_SRV_BANNED:
+        *dot = D3DCOLOR_ARGB(255, 240, 80, 95);
+        _snprintf(title, ts - 1, "%s", Tr(T_SRV_BANNED));
+        _snprintf(line, ls - 1, "%s", Tr(T_SRV_BANNED_SUB));
+        break;
     case ONLINE_SRV_NONET:
         _snprintf(title, ts - 1, "%s", Tr(T_SRV_NONET));
         _snprintf(line, ls - 1, "%s", Tr(T_SRV_NONET_SUB));
@@ -14522,6 +14527,7 @@ static const char *online_error_text_of(const char *e)
     if (!strcmp(e, "password")) return Tr(T_ONLINE_PASSWORD_WRONG);
     if (!strcmp(e, "kicked")) return Tr(T_ONLINE_KICKED);
     if (!strcmp(e, "lan")) return Tr(T_ROOM_LAN_TITLE);
+    if (!strcmp(e, "banned")) return Tr(T_ONLINE_BANNED);
     return Tr(T_ONLINE_NO_SERVER);
 }
 

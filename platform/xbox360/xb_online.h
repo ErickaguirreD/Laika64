@@ -168,7 +168,8 @@ int OnlineLobbyGet(int since, std::vector<OnlineRoomInfo> *rooms, std::vector<On
 // and quick, slow, not answering (an answer that is no answer, or "ERR quota": the free plan's daily reads used up -
 // back at midnight UTC, `backAt` that hour and minute here, -1 not known), or nothing reached at all (no internet).
 // ONLINE_SRV_LIVE: the server answers, but not its live part - rooms, the inbox, the lobby (its daily limit)
-enum { ONLINE_SRV_UNKNOWN = 0, ONLINE_SRV_OK, ONLINE_SRV_SLOW, ONLINE_SRV_DOWN, ONLINE_SRV_NONET, ONLINE_SRV_LIVE };
+// ONLINE_SRV_BANNED: it answers "banned": this player's account is suspended (the server's admin panel)
+enum { ONLINE_SRV_UNKNOWN = 0, ONLINE_SRV_OK, ONLINE_SRV_SLOW, ONLINE_SRV_DOWN, ONLINE_SRV_NONET, ONLINE_SRV_LIVE, ONLINE_SRV_BANNED };
 #define ONLINE_SRV_SLOW_MS 600
 int OnlineServerState(int *ms, int *backAt);
 // Internet, as Google's generate_204 answered (LAIKA's start, and again when the server is not reached): 0 still

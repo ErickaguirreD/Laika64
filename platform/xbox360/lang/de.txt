@@ -1926,3 +1926,6 @@ VFX_5 = Retro (VHS)
 VFX_6 = Scanlines
 OHUB_ROOMS_LOCKED = Keiner direkt beitretbar: sieh sie in der Lobby
 ONLINE_UPDATED_MIN = Vor %d Min. aktualisiert
+SRV_BANNED = Konto gesperrt
+SRV_BANNED_SUB = Ein Administrator hat dieses Konto gesperrt
+ONLINE_BANNED = Dein Konto ist gesperrt. Du kannst vorerst nicht online spielen.

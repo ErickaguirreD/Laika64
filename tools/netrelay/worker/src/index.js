@@ -69,6 +69,8 @@
 // game. No addresses: a registration only leaves a salted hash of its address for an hour, to
 // limit how many one place can make.
 
+import { adminRoute } from "./admin.js";
+
 const ONLINE_S = 300;            // seen this recently: online (the consoles ping every two minutes)
 const ROOM_NAME_MAX = 16;        // a room's name at most (LAIKA's keyboard takes as many: its chips fit after it)
 const PLAY_STEP_S = 200;         // the time played counted from one ping to the next at most (they come each 90 s)
@@ -147,15 +149,17 @@ async function sha256(text) {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// The player a request is from (its id), or null: the gamertag and its token.
+// The player a request is from (its id), or null: the gamertag and its token; BANNED a player suspended (admin.js).
+const BANNED = -1;
 async function user(db, q) {
   const tag = q.get("g") ?? "", token = q.get("t") ?? "";
   if (!tag || !token) return null;
-  let row = await db.prepare("SELECT id, token FROM users WHERE lower = ?").bind(tag.toLowerCase()).first();
+  let row = await db.prepare("SELECT id, token, banned FROM users WHERE lower = ?").bind(tag.toLowerCase()).first();
   // A console still on the gamertag it had before a rename (one renamed here for its name: it still says the old one).
-  if (!row) row = await db.prepare("SELECT u.id, u.token FROM held_names h JOIN users u ON u.id = h.owner WHERE h.lower = ? AND h.until >= ?")
+  if (!row) row = await db.prepare("SELECT u.id, u.token, u.banned FROM held_names h JOIN users u ON u.id = h.owner WHERE h.lower = ? AND h.until >= ?")
     .bind(tag.toLowerCase(), now()).first();
-  return row && row.token === (await sha256(token)) ? row.id : null;
+  if (!row || row.token !== (await sha256(token))) return null;
+  return row.banned > now() ? BANNED : row.id;
 }
 
 async function rows(db, me, where, args, order, offset) {
@@ -219,6 +223,7 @@ async function profiles(cmd, q, request, env) {
   if (cmd === "whereami") return ["OK\t" + country(request.cf?.country)];
   const me = await user(db, q);
   if (me === null) return ["ERR auth"];
+  if (me === BANNED) return ["ERR banned"];
   const t = now();
   switch (cmd) {
     case "ping": {
@@ -575,9 +580,16 @@ async function latestRelease() {
   return latestCache.v;
 }
 
+// ---- The admin panel (/admin, admin.js): the helpers it shares with the rest ----
+function admin(request, url, env) {
+  return adminRoute(request, url, env, { now, dayOf, weekOf, clean, sha256, badName, lobbyBump, TAG_RE, ONLINE_S, ROOM_LIST_S,
+    ROOM_LIST_PLAY_S, CHAT_LEN, CHAT_KEEP });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return admin(request, url, env);
     const m = /^\/v1\/([a-z]+)$/.exec(url.pathname);
     if (!m) return new Response("LAIKA 64 online\n", { headers: { "content-type": "text/plain" } });
     if (m[1] === "room") return room(request, url, env);
@@ -637,6 +649,7 @@ async function room(request, url, env) {
   if (!PROTOCOLS.includes(parseInt(q.get("proto") ?? "0", 10))) return refuse("old");
   const me = await user(env.DB, q);
   if (me === null) return refuse("auth");
+  if (me === BANNED) return refuse("banned");
   const who = await env.DB.prepare("SELECT name, avatar, country FROM users WHERE id = ?").bind(me).first();
   const args = new URLSearchParams({ tag: who.name, avatar: String(who.avatar), country: who.country, proto: q.get("proto") ?? "0",
     conn: String(Math.max(0, Math.min(parseInt(q.get("conn") ?? "0", 10) || 0, 2))) });
@@ -681,6 +694,7 @@ async function inbox(request, url, env) {
   if (request.headers.get("upgrade") !== "websocket") return new Response("WebSocket only\n", { status: 426 });
   const me = await user(env.DB, url.searchParams);
   if (me === null) return refuse("auth");
+  if (me === BANNED) return refuse("banned");
   return env.INBOX.get(env.INBOX.idFromName("u" + me)).fetch("https://inbox/open", request);
 }
 
@@ -809,6 +823,7 @@ async function lobbySocket(request, url, env) {
   if (request.headers.get("upgrade") !== "websocket") return new Response("WebSocket only\n", { status: 426 });
   const me = await user(env.DB, url.searchParams);
   if (me === null) return refuse("auth");
+  if (me === BANNED) return refuse("banned");
   return env.LOBBY.get(env.LOBBY.idFromName("lobby")).fetch("https://lobby/open", request);
 }
 
@@ -1033,6 +1048,7 @@ export class Room {
     const url = new URL(request.url), q = url.searchParams;
     const create = url.pathname === "/create";
     if (url.pathname === "/rejoin") return this.rejoin(q);
+    if (url.pathname === "/admin") return this.admin(q);
     if (create && this.open) return new Response("taken", { status: 409 });
     if (!create) {
       if (!this.open) return refuse("none");
@@ -1145,6 +1161,25 @@ export class Room {
     await this.list();
     await this.state.storage.setAlarm(Date.now() + ROOM_PLAY_BEAT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  // The admin panel's word (admin.js; only the worker reaches a room): op=close ends the room ("closed" to its
+  // consoles), op=say puts a line of LAIKA's in its chat (in the game too).
+  async admin(q) {
+    if (!this.open) return new Response("none", { status: 404 });
+    if (q.get("op") === "say") {
+      const text = clean(q.get("text"), CHAT_LEN);
+      if (text) for (const p of this.players) this.send(p, ["chat", "LAIKA", text].join("	"));
+      return new Response("ok");
+    }
+    if (q.get("op") === "close") {
+      await this.log("LAIKA", "closed by admin");
+      for (const p of this.players) this.send(p, "closed");
+      this.end("closed");
+      await this.list();
+      return new Response("ok");
+    }
+    return new Response("op", { status: 400 });
   }
 
   send(p, data) {

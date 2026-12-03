@@ -1940,3 +1940,6 @@ VFX_5 = Retro (VHS)
 VFX_6 = Scanlines
 OHUB_ROOMS_LOCKED = None to join straight away: see them in the lobby
 ONLINE_UPDATED_MIN = Updated %d min ago
+SRV_BANNED = Account suspended
+SRV_BANNED_SUB = An administrator suspended this account
+ONLINE_BANNED = Your account is suspended. You can't play online for now.

@@ -637,7 +637,7 @@ static void server_seen(int ok, int ms, const char *err)
     s_inetState = ONLINE_NET_YES;   // (the server answered something: the way there works)
     s_srvBackAt = -1;
     if (!strcmp(err, "quota")) s_srvBackAt = midnight_utc_here();
-    s_srvState = ONLINE_SRV_DOWN;
+    s_srvState = !strcmp(err, "banned") ? ONLINE_SRV_BANNED : ONLINE_SRV_DOWN;
 }
 
 // The server's live part (rooms, the inbox, the lobby: its Durable Objects) refusing with HTTP 500 - their free daily
@@ -1713,7 +1713,7 @@ const OnlineLobby *OnlineRoomLobby(void) { return &s_lobby; }
 // A word that ends the room as OnlineError's reason.
 static void room_refused(const char *word)
 {
-    static const char *const known[] = { "none", "full", "started", "closed", "expired", "busy", "old", "auth", "password", "kicked", "lan" };
+    static const char *const known[] = { "none", "full", "started", "closed", "expired", "busy", "old", "auth", "password", "kicked", "lan", "banned" };
     size_t k;
     for (k = 0; k < sizeof(known) / sizeof(known[0]); k++)
         if (!strcmp(word, known[k])) { set_error(s_error, word); return; }
