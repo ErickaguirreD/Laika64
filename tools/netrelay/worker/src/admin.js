@@ -8,6 +8,7 @@
 //   user {id}                     one player: games, friends, chat lines, rooms
 //   rename {id, tag}              its gamertag; the old one held for it (its console still says it)
 //   ban {id, days, note}          suspended that many days (0: for good); unban {id}
+//   warn {id, text}               a private message from LAIKA's account (Social's inbox, at once)
 //   rooms / closeroom {code} / roomsay {code, text}
 //   chat / chatdel {id} / chatsay {text}
 //   news / newssave {ids, date, items: [{lang, title, text}]} / newsdel {ids}
@@ -17,6 +18,7 @@
 import PAGE_HTML from "./admin.html";
 
 const LAIKA_AVATAR = 63;           // the team's
+const LAIKA_ID = 1;                // LAIKA_OFICIAL: the account the warnings come from
 const BAN_FOREVER = 2147483647;
 const RENAME_HOLD_S = 10 * 365 * 86400;   // a name the admin took away stays its old owner's (its console logs in with it)
 const NEWS_LANGS = ["es", "en", "pt", "fr", "de", "it", "ru"];
@@ -122,6 +124,19 @@ async function command(cmd, b, env, h) {
       if (!r.meta.changes) throw new Error("no existe");
       await h.lobbyBump(env);   // out of the players online at once
       return { ok: true, until };
+    }
+    case "warn": {
+      const text = h.clean(b.text, h.DM_LEN);
+      if (!text) throw new Error("texto vacío");
+      if (id === LAIKA_ID || !(await db.prepare("SELECT 1 FROM users WHERE id = ?").bind(id).first())) throw new Error("no existe");
+      await db.prepare("INSERT INTO dm (from_id, to_id, at, text) VALUES (?, ?, ?, ?)").bind(LAIKA_ID, id, t, text).run();
+      // Told at once to its consoles listening (as /v1/dm does); the others get it with their next ping.
+      try {
+        const from = await db.prepare("SELECT name FROM users WHERE id = ?").bind(LAIKA_ID).first();
+        await env.INBOX.get(env.INBOX.idFromName("u" + id))
+          .fetch("https://inbox/push?" + new URLSearchParams({ from: String(LAIKA_ID), line: "dm	" + from.name, kind: "dm" }));
+      } catch (e) {}
+      return { ok: true };
     }
     case "unban":
       await db.prepare("UPDATE users SET banned = 0, ban_note = '' WHERE id = ?").bind(id).run();

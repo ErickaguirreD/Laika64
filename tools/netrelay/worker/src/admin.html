@@ -249,6 +249,7 @@ async function loadUsers() {
         return "<tr><td><span class=\"dot " + (ban ? "ban" : on ? "on" : "") + '"></span><span class="link" data-user="' + u.id + '">' + esc(u.name) + "</span></td><td>" + esc(u.country) + "</td><td>" + st +
           "</td><td>" + u.minutes + "</td><td>" + fmtDate(u.created) + "</td><td>" + (on && u.ms ? u.ms + " ms" : "—") + '</td><td><button class="btn" data-user="' + u.id + '">Ver</button> ' +
           '<button class="btn" data-rename="' + u.id + '" data-name="' + esc(u.name) + '">Renombrar</button> ' +
+          '<button class="btn" data-warn="' + u.id + '" data-name="' + esc(u.name) + '">Advertir</button> ' +
           (ban ? '<button class="btn" data-unban="' + u.id + '">Quitar suspensión</button>' : '<button class="btn r" data-ban="' + u.id + '" data-name="' + esc(u.name) + '">Suspender</button>') + "</td></tr>";
       }).join("") : '<tr><td colspan="7" class="empty">Nadie</td></tr>');
   });
@@ -256,13 +257,16 @@ async function loadUsers() {
 
 // Player actions, wherever their buttons are (lists, the player's card, the chat).
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-user],[data-rename],[data-ban],[data-unban],[data-chatdel],[data-closeroom],[data-roomsay],[data-newsedit],[data-newsdel]");
+  const b = e.target.closest("[data-user],[data-rename],[data-warn],[data-ban],[data-unban],[data-chatdel],[data-closeroom],[data-roomsay],[data-newsedit],[data-newsdel]");
   if (!b) return;
   const d = b.dataset;
   if (d.user) return openUser(+d.user);
   if (d.rename) {
     const tag = prompt("Nuevo gamertag para " + d.name + " (3-15 letras, números o _).\nSu consola sigue entrando con el nombre anterior, que queda reservado para él.", d.name);
     if (tag && tag !== d.name && (await act(() => api("rename", { id: +d.rename, tag }), "Renombrado a " + tag))) refresh();
+  } else if (d.warn) {
+    const text = prompt("Mensaje privado de LAIKA para " + d.name + " (máx. 120; le llega a Social):", WARN_TEXT);
+    if (text && text.trim()) await act(() => api("warn", { id: +d.warn, text: text.trim() }), "Advertencia enviada a " + d.name);
   } else if (d.ban) {
     const days = prompt("¿Cuántos días suspender a " + d.name + "? (0 = para siempre)", "7");
     if (days === null) return;
@@ -285,6 +289,7 @@ document.addEventListener("click", async (e) => {
     if (confirm("¿Borrar la noticia del " + it.date + " en todos sus idiomas?") && (await act(() => api("newsdel", { ids: it.ids }), "Noticia borrada"))) loadNews();
   }
 });
+const WARN_TEXT = "Tu gamertag fue cambiado por no respetar las normas. Elige otro en Mi perfil. Si se repite, tu cuenta será suspendida.";
 function refresh() {
   const s = document.querySelector(".sec.on").id;
   if (loaders[s]) loaders[s]();
@@ -301,6 +306,7 @@ async function openUser(id) {
       (ban ? '<span>Suspensión</span><span class="pill r" style="justify-self:start">' + esc(banText(u)) + (u.ban_note ? " · " + esc(u.ban_note) : "") + "</span>" : "") +
       (d.held.length ? "<span>Nombres reservados</span><span>" + d.held.map((h) => esc(h.lower)).join(", ") + "</span>" : "") + "</div>" +
       '<div class="row"><button class="btn" data-rename="' + u.id + '" data-name="' + esc(u.name) + '">Renombrar</button>' +
+      '<button class="btn" data-warn="' + u.id + '" data-name="' + esc(u.name) + '">Advertir</button>' +
       (ban ? '<button class="btn" data-unban="' + u.id + '">Quitar suspensión</button>' : '<button class="btn r" data-ban="' + u.id + '" data-name="' + esc(u.name) + '">Suspender</button>') + "</div>" +
       '<div class="grid2"><div><h3>Juegos</h3><table>' + (d.games.map((g) => "<tr><td class=\"wrap\">" + esc(g.game) + "</td><td>" + g.minutes + " min</td></tr>").join("") || '<tr><td class="empty">—</td></tr>') + "</table></div>" +
       "<div><h3>Amigos (" + d.friends.length + ")</h3><p>" + (d.friends.map((f) => '<span class="link" data-user="' + f.id + '">' + esc(f.name) + "</span>").join(", ") || '<span class="note">—</span>') + "</p></div></div>" +

@@ -585,7 +585,7 @@ async function latestRelease() {
 // ---- The admin panel (/admin, admin.js): the helpers it shares with the rest ----
 function admin(request, url, env) {
   return adminRoute(request, url, env, { now, dayOf, weekOf, clean, sha256, badName, lobbyBump, TAG_RE, ONLINE_S, ROOM_LIST_S,
-    ROOM_LIST_PLAY_S, CHAT_LEN, CHAT_KEEP });
+    ROOM_LIST_PLAY_S, CHAT_LEN, CHAT_KEEP, DM_LEN });
 }
 
 export default {
