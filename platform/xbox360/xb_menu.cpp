@@ -27800,40 +27800,102 @@ static void offer_card(const char *version, DWORD age)
     UiFooter(x + 20, y + h - 24, Tr(T_FOOT_UPDATE));
 }
 
+// What is new in this version, in two columns: on the left "What's new!", the version large, the line under it and Laika
+// lying there wagging her tail (sitting up and lying down again now and then); on the right the novelties
+// (NEWS_H1..NEWS_COUNT with their lines) and the fix (NEWS_NOTE_H) in tiles, each its icon and colour; under them A
+// and the time left before it closes by itself. Her pictures loaded while it shows (news_laika).
 static void news_card(DWORD age)
 {
-    // The novelties shown, then the fix lines (NEWS_NOTE, NEWS_NOTE2).
-    static char text[NEWS_SHOWN + 2][512];
-    static int lines[NEWS_SHOWN + 2], made;
-    const int items = NEWS_SHOWN + 2;
-    char t[96];
-    float x, y, a, w = 500, h, ly;
-    int i;
+    static const int icon[NEWS_COUNT] = { UI_ICON_PLAY, UI_ICON_FRIENDS, UI_ICON_CHAT, UI_ICON_SCANLINES, UI_ICON_CONTROLS };
+    static const D3DCOLOR col[NEWS_COUNT + 1] = { D3DCOLOR_ARGB(255, 240, 200, 70), D3DCOLOR_ARGB(255, 255, 150, 70), D3DCOLOR_ARGB(255, 90, 200, 255),
+                                                  D3DCOLOR_ARGB(255, 80, 200, 140), D3DCOLOR_ARGB(255, 180, 140, 255), D3DCOLOR_ARGB(255, 80, 210, 120) };
+    static char body[NEWS_COUNT + 1][600];
+    static int made;
+    static Laika lk;
+    static float turnAt;
+    const float w = 980, h = 540, hw = 300, tw = 310, th = 144, gap = 12;
+    char t[96], fit[200];
+    float x, y, a, ux, uy, bx;
+    int k;
     if (age >= NEWS_CARD_MS) return;
     if (!made)
     {
-        for (i = 0; i < items; i++)
-        {
-            const int id = i < NEWS_SHOWN ? T_NEWS_1 + i : i == NEWS_SHOWN ? T_NEWS_NOTE : T_NEWS_NOTE2;
-            lines[i] = UiTextWrap(UI_REGULAR, 15, w - 58, 3, Tr(id), text[i], sizeof(text[i]));
-            if (lines[i] < 1) lines[i] = 1;
-        }
+        char both[600];
+        for (k = 0; k < NEWS_COUNT; k++) UiTextWrap(UI_REGULAR, 14, tw - 36, 4, Tr(T_NEWS_1 + k), body[k], sizeof(body[k]));
+        _snprintf(both, sizeof(both) - 1, "%s %s", Tr(T_NEWS_NOTE), Tr(T_NEWS_NOTE2));
+        both[sizeof(both) - 1] = 0;
+        UiTextWrap(UI_REGULAR, 14, tw - 36, 4, both, body[NEWS_COUNT], sizeof(body[NEWS_COUNT]));
+        laika_rest(&lk, (UI_WIDTH - w) * 0.5f + hw * 0.5f, (UI_HEIGHT - h) * 0.5f + h - 34, 0.6f, 0);
+        turnAt = UiTime() + 4.0f;
         made = 1;
     }
-    for (h = 104, i = 0; i < items; i++) h += lines[i] * 20 + 10;
     center_card(w, h, (float)age, NEWS_CARD_MS, &x, &y, &a);
     if (a <= 0.01f) return;
-    _snprintf(t, sizeof(t) - 1, Tr(T_NEWS_TITLE), H64_VERSION_STRING);
-    t[sizeof(t) - 1] = 0;
-    UiText(UI_BOLD, 17, x + 20, y + 26, UiAlpha(UI_COL_TEXT, a), t, UI_LEFT);
-    for (ly = y + 56, i = 0; i < items; i++)
+    UiSetShift(0, 0, a);
+    // the left column: its colour, the title, the version, the line, Laika
+    UiRoundRect(x + 8, y + 8, hw - 16, h - 16, 12, D3DCOLOR_ARGB(255, 75, 47, 184), D3DCOLOR_ARGB(255, 26, 20, 64));
+    UiText(UI_BOLD, 24, x + hw * 0.5f, y + 50, UI_COL_TEXT, Tr(T_NEWS_HEAD), UI_CENTER);
+    UiText(UI_BOLD, 64, x + hw * 0.5f, y + 120, D3DCOLOR_ARGB(255, 214, 204, 255), H64_VERSION_STRING, UI_CENTER);
+    UiTextFit(UI_REGULAR, 15, hw - 30, Tr(T_NEWS_SUB), fit, sizeof(fit));
+    UiText(UI_REGULAR, 15, x + hw * 0.5f, y + 180, D3DCOLOR_ARGB(255, 201, 192, 255), fit, UI_CENTER);
+    if (UiTime() >= turnAt)
     {
-        UiCircle(x + 25, ly + 10, 3, UiAlpha(D3DCOLOR_ARGB(255, 150, 130, 255), a));
-        UiText(UI_REGULAR, 15, x + 38, ly + 10, UiAlpha(UI_COL_TEXT2, a), text[i], UI_LEFT);
-        ly += lines[i] * 20 + 10;
+        laika_lie_or_sit(&lk, UiTime());
+        turnAt = UiTime() + 6.0f;
     }
-    UiFooter(x + 20, y + h - 24, Tr(T_FOOT_NEWS));
+    laika_draw(&lk, UiTime());
+    // the tiles: the novelties, then the fix
+    for (k = 0; k <= NEWS_COUNT; k++)
+    {
+        const D3DCOLOR c = col[k];
+        const char *title = Tr(k < NEWS_COUNT ? T_NEWS_H1 + k : T_NEWS_NOTE_H);
+        ux = x + hw + 24 + (k % 2) * (tw + gap);
+        uy = y + 24 + (k / 2) * (th + gap);
+        UiRoundRect(ux, uy, tw, th, 14, (c & 0x00FFFFFF) | 0x22000000, (c & 0x00FFFFFF) | 0x22000000);
+        UiRoundRing(ux, uy, tw, th, 14, 1.5f, (c & 0x00FFFFFF) | (k < NEWS_COUNT ? 0x66000000 : 0xFF000000));
+        UiCircle(ux + 32, uy + 32, 18, c);
+        if (k < NEWS_COUNT) menu_icon(icon[k], ux + 32, uy + 32, D3DCOLOR_ARGB(255, 255, 255, 255));
+        else
+        {
+            const float mark[6] = { ux + 23, uy + 32, ux + 29, uy + 39, ux + 41, uy + 25 };
+            UiPolyline(mark, 3, 3.5f, 1.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+        }
+        UiTextFit(UI_BOLD, 18, tw - 76, title, fit, sizeof(fit));
+        UiText(UI_BOLD, 18, ux + 62, uy + 32, UI_COL_TEXT, fit, UI_LEFT);
+        UiText(UI_REGULAR, 14, ux + 18, uy + 70, UI_COL_TEXT2, body[k], UI_LEFT);
+    }
+    // A, and the time left
+    ux = x + hw + 24;
+    uy = y + h - 28;
+    bx = ux + UiFooter(ux, uy, Tr(T_FOOT_NEWS)) + 18;
+    _snprintf(t, sizeof(t) - 1, "%d s", (int)((NEWS_CARD_MS - age + 999) / 1000));
+    t[sizeof(t) - 1] = 0;
+    {
+        const float bw = x + w - 24 - 40 - bx, left = 1.0f - (float)age / NEWS_CARD_MS;
+        if (bw > 20)
+        {
+            UiRoundRect(bx, uy - 2, bw, 4, 2, D3DCOLOR_ARGB(40, 255, 255, 255), D3DCOLOR_ARGB(40, 255, 255, 255));
+            UiRoundRect(bx, uy - 2, bw * left, 4, 2, D3DCOLOR_ARGB(255, 90, 200, 255), D3DCOLOR_ARGB(255, 90, 200, 255));
+        }
+    }
+    UiText(UI_REGULAR, 13, x + w - 24, uy, UI_COL_TEXT3, t, UI_RIGHT);
+    UiSetShift(0, 0, 1.0f);
 }
+
+// Laika's pictures for the news' card while it shows (the game list's own loop: freed however it ends).
+struct NewsLaika
+{
+    IDirect3DDevice9 *dev;
+    int on;
+    NewsLaika(IDirect3DDevice9 *d) : dev(d), on(0) {}
+    ~NewsLaika() { set(0); }
+    void set(int want)
+    {
+        if (want && !on) laika_load(dev);
+        else if (!want && on) laika_free(dev);
+        on = want;
+    }
+};
 
 // The online notices over every screen of the interface (Settings, Online play, the pages ...): taken and shown by
 // UiEnd's hook, the same card, sound and pulse as the ROM list's - which (like Play online, whose invitations select a
@@ -31474,6 +31536,7 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
     DWORD msgAt = 0, demoAt = GetTickCount(), idleAt = GetTickCount();
     DWORD noteAt = 0;   // the online notice shown (notify_card); its controllers' pulse: note_buzz
     DWORD offerAt = 0, newsAt = 0;   // the update's card and the news' card in the middle (offer_card, news_card)
+    NewsLaika newsLaika(dev);        // (Laika in the news' card)
     int homeGo = 0;                  // the main menu's card picked: 1 Online play, 2 Settings (opened from the list's loop); 3 back to it
     char noteText[200] = "", noteVersion[32] = "";   // (the version of an update card)
     int noteKind = 0;
@@ -31636,7 +31699,11 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
     {
         // the main menu shows them, Laika by them (home_news), when it opens first; else this card over the list
         if (c->startScreen != 1 && c->startScreen != 2 && c->controlsTest < 0) s_homeNews = 1;
-        else newsAt = GetTickCount() | 1;
+        else
+        {
+            newsAt = GetTickCount() | 1;
+            newsLaika.set(1);
+        }
         xb_audio_ui_sound(XB_SFX_NOTIFY);
         strncpy(c->lastVersion, H64_VERSION_STRING, sizeof(c->lastVersion) - 1);
         c->lastVersion[sizeof(c->lastVersion) - 1] = 0;
@@ -31822,6 +31889,7 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
         }
         if (offerAt && GetTickCount() - offerAt >= OFFER_MS) offerAt = 0;
         if (newsAt && GetTickCount() - newsAt >= NEWS_CARD_MS) newsAt = 0;
+        if (!newsAt) newsLaika.set(0);
         if (newsAt && (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)))
         {
             // The news' card: A (or B) closes it, the list does not take the press.
