@@ -37,3 +37,9 @@ new_sqlite_classes = ["Inbox"]
 [[migrations]]
 tag = "v3"
 new_sqlite_classes = ["Lobby"]
+
+# The admin panel's pictures (admin.js), bundled as binary modules; the default rules still apply.
+[[rules]]
+type = "Data"
+globs = ["**/*.webp", "**/*.png"]
+fallthrough = true

@@ -5,166 +5,234 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>LAIKA 64 Admin</title>
+<link rel="icon" href="/admin/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#0b0d17;--panel:#141828;--panel2:#1b2036;--line:#2a3050;--text:#e6e8f2;--dim:#8a90ad;--acc:#7c5cff;--acc2:#36c3ff;--ok:#3ddc84;--warn:#ffb547;--bad:#ff5c7a}
+:root{--bg:#070a14;--panel:#111830;--panel2:#18213f;--line:#243055;--text:#eef1fa;--dim:#8b94b8;--dim2:#5d6790;
+--blue:#2f6bff;--red:#ff3b3b;--yellow:#ffc81e;--green:#27c25a;--blue-t:#8fb0ff;--red-t:#ff7a7a;--yellow-t:#ffd85c;--green-t:#5fe08a}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,Segoe UI,sans-serif}
-header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line);background:linear-gradient(90deg,#120f2a,#0b0d17)}
-header b{font-size:18px;letter-spacing:.5px}
-header .tag{background:var(--acc);padding:2px 8px;border-radius:6px;font-size:12px}
-header .srv{margin-left:auto;color:var(--dim);font-size:13px}
-header .srv i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--dim);margin-right:6px}
-header .srv.ok i{background:var(--ok)}header .srv.bad i{background:var(--bad)}
-.wrap{display:flex;min-height:calc(100vh - 56px)}
-nav{width:200px;border-right:1px solid var(--line);padding:12px 8px;flex-shrink:0}
-nav a{display:block;padding:9px 12px;border-radius:8px;color:var(--dim);cursor:pointer;margin-bottom:2px;white-space:nowrap}
-nav a.on,nav a:hover{background:var(--panel2);color:var(--text)}
-nav a.on{box-shadow:inset 3px 0 0 var(--acc)}
-nav .out{margin-top:20px;font-size:12px}
-main{flex:1;padding:20px;min-width:0}
-h2{margin:0 0 14px;font-size:20px;display:flex;align-items:center;gap:10px}
-h2 .btn{font-size:12px;font-weight:400}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
-.card .n{font-size:28px;font-weight:700}
-.card .l{color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.6px}
+html,body{margin:0;min-height:100%}
+body{font:14px/1.45 Inter,system-ui,sans-serif;color:var(--text);
+ background:radial-gradient(ellipse at 75% -10%,#1b2a66 0%,transparent 55%),radial-gradient(ellipse at 0% 110%,#2a0f2f 0%,transparent 50%),var(--bg);background-attachment:fixed}
+#stars{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
+.layer{position:relative;z-index:1}
+.stripe{height:4px;background:linear-gradient(90deg,var(--blue) 0 25%,var(--red) 25% 50%,var(--yellow) 50% 75%,var(--green) 75%)}
+header{display:flex;align-items:center;gap:18px;height:76px;padding:0 24px;background:rgba(7,10,20,.72);border-bottom:1px solid var(--line);backdrop-filter:blur(6px);position:sticky;top:0;z-index:5}
+header .logo{height:52px}
+header .t{font-family:"Exo 2";font-weight:700;letter-spacing:2px;font-size:13px;color:var(--dim);text-transform:uppercase;padding-left:18px;border-left:1px solid var(--line)}
+.status{margin-left:auto;display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);padding:7px 14px;border-radius:20px;font-size:13px}
+.status i{width:9px;height:9px;border-radius:50%;background:var(--dim2)}
+.status.ok i{background:var(--green);box-shadow:0 0 10px var(--green)}.status.bad i{background:var(--red);box-shadow:0 0 10px var(--red)}
+.me{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dim)}
+.me img{width:34px;height:34px;border-radius:10px;border:1px solid var(--line)}
+.wrap{display:flex;min-height:calc(100vh - 80px)}
+nav{width:228px;flex-shrink:0;padding:18px 12px;border-right:1px solid var(--line);background:rgba(7,10,20,.45)}
+nav .sec{font-family:"Exo 2";font-size:11px;letter-spacing:2px;color:var(--dim2);margin:6px 12px 8px}
+nav a{--c:var(--blue);display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;color:var(--dim);margin-bottom:3px;font-weight:500;cursor:pointer;user-select:none;white-space:nowrap}
+nav a:hover{color:var(--text);background:rgba(255,255,255,.03)}
+nav a .ic{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;background:var(--panel2);color:var(--c)}
+nav a .ic svg{width:16px;height:16px}
+nav a.on{color:var(--text);background:linear-gradient(90deg,color-mix(in srgb,var(--c) 22%,transparent),color-mix(in srgb,var(--c) 3%,transparent));box-shadow:inset 3px 0 0 var(--c)}
+nav a .n{margin-left:auto;font-size:11px;font-weight:700;background:var(--yellow);color:#1a1300;border-radius:10px;padding:1px 7px}
+nav a .n:empty{display:none}
+nav .out{margin-top:22px}
+main{flex:1;min-width:0;padding:24px 28px 40px}
+h1{font-family:"Exo 2";font-weight:800;font-size:26px;margin:0 0 4px;letter-spacing:.5px;display:flex;align-items:center;gap:12px}
+h1 .btn{font-family:Inter}
+.sub{color:var(--dim);margin-bottom:20px}
+.sec-page{display:none}.sec-page.on{display:block;animation:in .25s ease}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:18px}
+.card{--c:var(--blue);position:relative;background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:16px;padding:16px 18px;overflow:hidden}
+.card::after{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--c)}
+.card .l{font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;display:flex;align-items:center;gap:8px}
+.card .l b{width:22px;height:22px;border-radius:7px;background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--c);display:inline-flex;align-items:center;justify-content:center;font-size:12px}
+.card .n{font-family:"Exo 2";font-size:38px;font-weight:800;line-height:1.1;margin-top:8px}
 .card .s{font-size:12px;color:var(--dim)}
-.box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:16px}
-.box h3{margin:0 0 10px;font-size:15px}
-table{width:100%;border-collapse:collapse}
-th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
-td.wrap{white-space:normal;word-break:break-word}
-th{color:var(--dim);font-weight:500;font-size:12px;text-transform:uppercase}
-tr:hover td{background:#ffffff06}
+.spark{position:absolute;right:14px;bottom:14px;display:flex;gap:3px;align-items:flex-end;height:34px}
+.spark i{width:5px;border-radius:2px;background:var(--c);opacity:.75}
+.grid{display:grid;grid-template-columns:1.5fr 1fr;gap:16px}
+.box{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:16px}
+.box.tight{padding:6px 8px}
+.box h3{font-family:"Exo 2";font-size:15px;margin:0 0 14px;display:flex;align-items:center;gap:10px}
+.box h3 span{margin-left:auto;font-family:Inter;font-weight:500;font-size:12px;color:var(--dim)}
+.chart{display:flex;align-items:flex-end;gap:7px;height:200px;padding-top:10px}
+.chart div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0;max-width:72px}
+.chart i{width:100%;border-radius:6px 6px 2px 2px;min-height:3px}
+.chart span{font-size:10px;color:var(--dim);margin-top:5px}
+.chart b{font-size:10px;color:var(--dim);font-weight:500;margin-bottom:3px}
+.game{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.game:last-child{border:0}
+.game .r{font-family:"Exo 2";font-weight:800;width:22px;color:var(--dim)}
+.game .bar{flex:1;min-width:0}
+.game .bar div{font-weight:600;font-size:13px;margin-bottom:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.game .bar p{margin:0;height:6px;border-radius:3px;background:var(--panel);overflow:hidden}
+.game .bar p i{display:block;height:100%;border-radius:3px}
+.game .h{font-size:12px;color:var(--dim);width:70px;text-align:right}
 .scroll{overflow-x:auto}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--dim)}
-.dot.on{background:var(--ok)}.dot.ban{background:var(--bad)}
-.btn{background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:5px 10px;border-radius:7px;cursor:pointer;font-size:12px;font-family:inherit}
-.btn:hover{border-color:var(--acc)}
-.btn:disabled{opacity:.5;cursor:default}
-.btn.p{background:var(--acc);border-color:var(--acc)}
-.btn.r{color:var(--bad);border-color:#5a2635}
-.pill{font-size:11px;padding:2px 7px;border-radius:10px;background:var(--panel2);color:var(--dim)}
-.pill.g{color:var(--ok)}.pill.y{color:var(--warn)}.pill.r{color:var(--bad)}
-input,textarea,select{background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:8px 10px;font:inherit}
+table{width:100%;border-collapse:collapse}
+th{font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#6d77a0;text-align:left;font-weight:600;padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:11px 12px;border-bottom:1px solid rgba(36,48,85,.6);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td.wrap{white-space:normal;word-break:break-word}
+td.act{text-align:right}
+tr:hover td{background:rgba(255,255,255,.02)}
+.av{width:32px;height:32px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-family:"Exo 2";margin-right:10px;vertical-align:middle;position:relative;flex-shrink:0}
+.av i{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:50%;border:2px solid var(--panel);background:var(--dim2)}
+.av i.on{background:var(--green)}.av i.ban{background:var(--red)}
+.flag{width:20px;height:15px;border-radius:3px;vertical-align:-2px;margin-right:6px;object-fit:cover}
+.pill{display:inline-block;font-size:11px;font-weight:600;padding:3px 9px;border-radius:20px;background:var(--panel);color:var(--dim)}
+.pill.g{background:rgba(39,194,90,.15);color:var(--green-t)}.pill.r{background:rgba(255,59,59,.15);color:var(--red-t)}.pill.y{background:rgba(255,200,30,.14);color:var(--yellow-t)}.pill.b{background:rgba(47,107,255,.18);color:var(--blue-t)}
+.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:9px;padding:6px 11px;font:600 12px Inter,sans-serif;cursor:pointer;transition:border-color .15s,transform .1s}
+.btn:hover{border-color:#3a4a80}.btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.b{background:var(--blue);border-color:var(--blue)}.btn.b:hover{filter:brightness(1.1)}
+.btn.r{color:var(--red-t);border-color:rgba(255,59,59,.35)}.btn.y{color:var(--yellow-t);border-color:rgba(255,200,30,.35)}
+.link{color:var(--blue-t);cursor:pointer;font-weight:600}.link:hover{text-decoration:underline}
+input,textarea,select{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:12px;padding:10px 14px;font:14px Inter,sans-serif;outline:none}
+input:focus,textarea:focus{border-color:var(--blue)}
 textarea{width:100%;resize:vertical}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
-.chart{display:flex;align-items:flex-end;gap:4px;height:140px}
-.chart div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;min-width:0}
-.chart i{display:block;width:100%;background:linear-gradient(0deg,var(--acc),var(--acc2));border-radius:3px 3px 0 0;opacity:.85}
-.chart span{font-size:10px;color:var(--dim);margin-top:3px}
-.chart b{font-size:10px;font-weight:500;color:var(--dim)}
-.chat>div{padding:7px 4px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
-.chat .t{color:var(--acc2);font-weight:600;min-width:110px;cursor:pointer}.chat .t.laika{color:var(--acc)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:3px}
+.seg button{background:none;border:0;padding:8px 14px;border-radius:9px;color:var(--dim);font:500 13px Inter,sans-serif;cursor:pointer}
+.seg button.on{background:var(--panel2);color:var(--text)}
+.chat>div{padding:10px 6px;border-bottom:1px solid rgba(36,48,85,.6);display:flex;gap:12px;align-items:center}
+.chat>div:last-child{border:0}
+.chat .t{font-weight:700;min-width:120px;color:var(--blue-t);cursor:pointer}.chat .t.laika{color:var(--yellow-t)}
 .chat .x{flex:1;word-break:break-word}.chat .w{color:var(--dim);font-size:12px;white-space:nowrap}
-.langs{border-bottom:1px solid var(--line);margin-bottom:10px}
-.langs button{background:none;border:none;color:var(--dim);padding:6px 10px;border-bottom:2px solid transparent;cursor:pointer;font:inherit}
-.langs button.on{color:var(--text);border-color:var(--acc)}
-.langs button.fill::after{content:" •";color:var(--ok)}
-.sec{display:none}.sec.on{display:block}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.langs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.langs button{background:none;border:0;color:var(--dim);padding:8px 12px;border-bottom:2px solid transparent;cursor:pointer;font:600 13px Inter,sans-serif;text-transform:uppercase}
+.langs button.on{color:var(--text);border-color:var(--blue)}
+.langs button.fill::after{content:" •";color:var(--green)}
 .note{color:var(--dim);font-size:12px}
-.link{color:var(--acc2);cursor:pointer}
-.empty{color:var(--dim);padding:14px 4px}
-#login{max-width:360px;margin:12vh auto;padding:24px}
-#login input{width:100%;margin:12px 0}
-#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);padding:10px 16px;border-radius:10px;display:none;max-width:90vw}
-#toast.err{border-color:var(--bad);color:var(--bad)}
-dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:20px;max-width:min(760px,94vw);width:100%}
-dialog::backdrop{background:#000a}
-dialog h3{margin-top:0}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin-bottom:14px}.kv span:nth-child(odd){color:var(--dim)}
-@media(max-width:760px){nav{display:flex;width:auto;overflow-x:auto;border:0;border-bottom:1px solid var(--line);padding:8px}nav .out{margin:0}.wrap{flex-direction:column}.grid2{grid-template-columns:1fr}main{padding:16px}header .srv{display:none}}
+.empty{color:var(--dim);padding:16px 6px;text-align:center}
+#login{position:relative;z-index:1;max-width:420px;margin:12vh auto 0;padding:32px;text-align:center}
+#login .logo{width:300px;max-width:100%;margin:0 auto 6px;display:block}
+#login input{width:100%;margin:18px 0 12px}
+#login .btn{width:100%;padding:12px;font-size:14px}
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:20;background:var(--panel2);border:1px solid var(--line);border-left:4px solid var(--green);padding:12px 18px;border-radius:12px;display:none;max-width:90vw;box-shadow:0 10px 30px #0008}
+#toast.err{border-left-color:var(--red);color:var(--red-t)}
+dialog{background:linear-gradient(180deg,var(--panel2),var(--panel));color:var(--text);border:1px solid var(--line);border-radius:18px;padding:0;max-width:min(780px,94vw);width:100%;box-shadow:0 20px 60px #000a}
+dialog::backdrop{background:rgba(3,5,12,.75);backdrop-filter:blur(3px)}
+dialog .dstripe{height:4px;background:linear-gradient(90deg,var(--blue) 0 25%,var(--red) 25% 50%,var(--yellow) 50% 75%,var(--green) 75%)}
+dialog .dbody{padding:22px}
+dialog h2{font-family:"Exo 2";margin:0 0 14px;display:flex;align-items:center;gap:10px}
+dialog h4{font-family:"Exo 2";font-size:14px;margin:18px 0 8px;color:var(--dim)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;margin-bottom:14px}.kv span:nth-child(odd){color:var(--dim)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:1000px){.cards{grid-template-columns:repeat(2,1fr)}.grid,.cols{grid-template-columns:1fr}}
+@media(max-width:760px){header{height:64px;gap:10px;padding:0 16px}header .logo{height:38px}header .t,.me{display:none}
+ .wrap{flex-direction:column}nav{width:auto;display:flex;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);padding:8px}
+ nav .sec{display:none}nav a{margin:0 2px}nav .out{margin:0}main{padding:18px 16px}.cards{grid-template-columns:1fr 1fr}.status{font-size:12px}}
+@media(prefers-reduced-motion:reduce){.sec-page.on{animation:none}}
 </style>
 </head>
 <body>
-<header><b>LAIKA 64</b><span class="tag">ADMIN</span><span class="srv" id="srv"><i></i><span id="srvText">—</span></span></header>
+<canvas id="stars"></canvas>
 
 <div id="login" class="box" style="display:none">
- <h3>Entrar</h3>
- <p class="note">La clave es el secreto ADMIN_KEY del servidor.</p>
- <form id="loginForm"><input type="password" id="key" placeholder="Clave de administrador" autocomplete="current-password"><button class="btn p" style="width:100%">Entrar</button></form>
+ <img class="logo" src="/admin/logo.webp" alt="LAIKA 64">
+ <div class="note">Panel de administración del servidor en línea</div>
+ <form id="loginForm"><input type="password" id="key" placeholder="Clave de administrador (ADMIN_KEY)" autocomplete="current-password"><button class="btn b">Entrar</button></form>
 </div>
 
-<div class="wrap" id="app" style="display:none">
+<div class="layer" id="app" style="display:none">
+<div class="stripe"></div>
+<header>
+ <img class="logo" src="/admin/logo.webp" alt="LAIKA 64">
+ <span class="t">Panel de administración</span>
+ <div class="status" id="srv"><i></i><span id="srvText">—</span></div>
+ <div class="me"><img src="/admin/icon.png" alt="">LAIKA_OFICIAL</div>
+</header>
+<div class="wrap">
 <nav id="nav">
- <a class="on" data-s="res">Resumen</a>
- <a data-s="jug">Jugadores</a>
- <a data-s="sal">Salas</a>
- <a data-s="cha">Chat general</a>
- <a data-s="not">Noticias</a>
- <a data-s="avi">Aviso a todos</a>
- <a data-s="log">Registro</a>
- <a class="out" id="logout">Salir</a>
+ <div class="sec">GENERAL</div>
+ <a data-s="res" style="--c:var(--blue)"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 19V10M10 19V5M16 19v-7M22 19H2"/></svg></span>Resumen</a>
+ <a data-s="jug" style="--c:var(--green)"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.6a3.4 3.4 0 0 1 0 6.8M18 14.7c2 .7 3.2 2.4 3.6 5.3"/></svg></span>Jugadores</a>
+ <a data-s="sal" style="--c:var(--yellow)"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="7" width="20" height="11" rx="5"/><path d="M7 11v3M5.5 12.5h3"/><circle cx="16" cy="11.5" r="1" fill="currentColor"/><circle cx="18" cy="13.5" r="1" fill="currentColor"/></svg></span>Salas<span class="n" id="navRooms"></span></a>
+ <a data-s="cha" style="--c:var(--red)"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 5h16v11H9l-5 4z"/></svg></span>Chat general</a>
+ <div class="sec" style="margin-top:16px">COMUNICAR</div>
+ <a data-s="not" style="--c:var(--blue)"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h10M7 17h6"/></svg></span>Noticias</a>
+ <a data-s="avi" style="--c:var(--yellow)"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 10v4h4l6 4V6L7 10zM17 9a4 4 0 0 1 0 6"/></svg></span>Aviso a todos</a>
+ <a data-s="log" style="--c:var(--green)"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7"/></svg></span>Registro</a>
+ <a class="out" id="logout" style="--c:var(--red)"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h11"/></svg></span>Salir</a>
 </nav>
 <main>
 
-<section class="sec on" id="res">
- <h2>Resumen <button class="btn" data-reload="res">Actualizar</button></h2>
+<section class="sec-page" id="res">
+ <h1>Resumen <button class="btn" data-reload="res">Actualizar</button></h1>
+ <div class="sub" id="today"></div>
  <div class="cards">
-  <div class="card"><div class="l">En línea ahora</div><div class="n" id="sOnline">—</div><div class="s">vistos en los últimos 5 min</div></div>
-  <div class="card"><div class="l">Salas activas</div><div class="n" id="sRooms">—</div><div class="s" id="sRoomsSub"></div></div>
-  <div class="card"><div class="l">Registros hoy</div><div class="n" id="sNew">—</div><div class="s" id="sTotal"></div></div>
-  <div class="card"><div class="l">Activos hoy</div><div class="n" id="sActive">—</div><div class="s" id="sWeek"></div></div>
+  <div class="card" style="--c:var(--blue)"><div class="l"><b>●</b>En línea ahora</div><div class="n" id="sOnline">—</div><div class="s">vistos en los últimos 5 min</div></div>
+  <div class="card" style="--c:var(--yellow)"><div class="l"><b>▶</b>Salas activas</div><div class="n" id="sRooms">—</div><div class="s" id="sRoomsSub"></div></div>
+  <div class="card" style="--c:var(--green)"><div class="l"><b>＋</b>Registros hoy</div><div class="n" id="sNew">—</div><div class="s" id="sTotal"></div></div>
+  <div class="card" style="--c:var(--red)"><div class="l"><b>♥</b>Activos hoy</div><div class="n" id="sActive">—</div><div class="s" id="sWeek"></div><div class="spark" id="spark"></div></div>
  </div>
- <div class="grid2">
-  <div class="box"><h3>Jugadores activos por día</h3><div class="chart" id="chart"></div><p class="note">Días en UTC-7, desde el 28-11-2026 (cuando empezó el registro diario).</p></div>
-  <div class="box scroll"><h3>Más jugados en línea esta semana</h3><table id="topGames"></table></div>
+ <div class="grid">
+  <div class="box"><h3>Jugadores activos por día <span>días en UTC-7</span></h3><div class="chart" id="chart"></div></div>
+  <div class="box"><h3>Más jugados en línea <span>esta semana</span></h3><div id="topGames"></div></div>
  </div>
 </section>
 
-<section class="sec" id="jug">
- <h2>Jugadores</h2>
+<section class="sec-page" id="jug">
+ <h1>Jugadores</h1>
+ <div class="sub" id="uSub">&nbsp;</div>
  <div class="row"><input id="uq" placeholder="Buscar gamertag…" style="flex:1;min-width:200px">
-  <select id="uf"><option value="all">Todos</option><option value="online">En línea</option><option value="banned">Suspendidos</option><option value="new">Nuevos (7 días)</option></select></div>
- <div class="box scroll"><table id="users"></table></div>
+  <div class="seg" id="uf"><button data-f="all" class="on">Todos</button><button data-f="online">En línea</button><button data-f="new">Nuevos</button><button data-f="banned">Suspendidos</button></div></div>
+ <div class="box tight scroll"><table id="users"></table></div>
  <div class="row"><button class="btn" id="uPrev">‹ Anterior</button><button class="btn" id="uNext">Siguiente ›</button></div>
 </section>
 
-<section class="sec" id="sal">
- <h2>Salas <button class="btn" data-reload="sal">Actualizar</button></h2>
- <div class="box scroll"><table id="rooms"></table></div>
+<section class="sec-page" id="sal">
+ <h1>Salas <button class="btn" data-reload="sal">Actualizar</button></h1>
+ <div class="sub">Salas esperando jugadores o con una partida en curso</div>
+ <div class="box tight scroll"><table id="rooms"></table></div>
 </section>
 
-<section class="sec" id="cha">
- <h2>Chat general <button class="btn" data-reload="cha">Actualizar</button></h2>
- <form class="row" id="sayForm"><input id="say" maxlength="80" placeholder="Escribir como LAIKA… (máx. 80)" style="flex:1"><button class="btn p">Enviar</button></form>
+<section class="sec-page" id="cha">
+ <h1>Chat general <button class="btn" data-reload="cha">Actualizar</button></h1>
+ <div class="sub">Los últimos 150 mensajes del lobby</div>
+ <form class="row" id="sayForm"><input id="say" maxlength="80" placeholder="Escribir como LAIKA… (máx. 80)" style="flex:1"><button class="btn b">Enviar</button></form>
  <div class="box chat" id="chat"></div>
 </section>
 
-<section class="sec" id="not">
- <h2>Noticias</h2>
+<section class="sec-page" id="not">
+ <h1>Noticias</h1>
+ <div class="sub">Las que ven las consolas en el modo en línea</div>
  <div class="box" id="newsEd">
   <h3 id="newsEdTitle">Nueva noticia</h3>
   <div class="row"><input type="date" id="nDate"><span class="note">Máx. 300 caracteres · el inglés es obligatorio · los idiomas sin texto (y el árabe) usan el inglés</span></div>
   <div class="langs" id="langs"></div>
-  <input id="nTitle" placeholder="Título" maxlength="300" style="width:100%;margin-bottom:8px">
+  <input id="nTitle" placeholder="Título" maxlength="300" style="width:100%;margin-bottom:10px">
   <textarea id="nText" rows="4" maxlength="300" placeholder="Texto"></textarea>
-  <div class="row" style="margin-top:10px"><span class="note" id="nCount"></span><button class="btn" id="nCancel" style="margin-left:auto;display:none">Cancelar edición</button><button class="btn p" id="nSave">Publicar</button></div>
+  <div class="row" style="margin:12px 0 0"><span class="note" id="nCount"></span><button class="btn" id="nCancel" style="margin-left:auto;display:none">Cancelar edición</button><button class="btn b" id="nSave">Publicar</button></div>
  </div>
- <div class="box scroll"><h3>Publicadas</h3><table id="news"></table></div>
+ <div class="box tight scroll"><table id="news"></table></div>
 </section>
 
-<section class="sec" id="avi">
- <h2>Aviso a todos</h2>
+<section class="sec-page" id="avi">
+ <h1>Aviso a todos</h1>
+ <div class="sub">Se publica en el chat general como LAIKA, una línea por idioma (máx. 80 caracteres). Una línea vacía no se envía.</div>
  <div class="box">
-  <p class="note">Se publica en el chat general como LAIKA, una línea por idioma (máx. 80 caracteres cada una). Una línea vacía no se envía.</p>
   <textarea id="aEs" rows="2" maxlength="80" placeholder="Español"></textarea><br><br>
   <textarea id="aPt" rows="2" maxlength="80" placeholder="Português"></textarea><br><br>
   <textarea id="aEn" rows="2" maxlength="80" placeholder="English"></textarea>
-  <div class="row" style="margin-top:10px"><button class="btn" id="aMaint">Usar el aviso de mantenimiento</button><button class="btn p" id="aSend" style="margin-left:auto">Enviar aviso</button></div>
+  <div class="row" style="margin:14px 0 0"><button class="btn" id="aMaint">Usar el aviso de mantenimiento</button><button class="btn b" id="aSend" style="margin-left:auto">Enviar aviso</button></div>
  </div>
 </section>
 
-<section class="sec" id="log">
- <h2>Registro de salas (7 días)</h2>
- <form class="row" id="logForm"><input id="lq" placeholder="Código de sala o gamertag" style="flex:1;min-width:200px"><button class="btn p">Buscar</button></form>
- <div class="box scroll"><table id="logT"></table></div>
+<section class="sec-page" id="log">
+ <h1>Registro de salas</h1>
+ <div class="sub">Entradas, salidas y expulsiones de los últimos 7 días</div>
+ <form class="row" id="logForm"><input id="lq" placeholder="Código de sala o gamertag" style="flex:1;min-width:200px"><button class="btn b">Buscar</button></form>
+ <div class="box tight scroll"><table id="logT"></table></div>
 </section>
 
 </main></div>
+</div>
 
-<dialog id="dlg"><div id="dlgBody"></div><div class="row" style="margin:14px 0 0;justify-content:flex-end"><button class="btn" id="dlgClose">Cerrar</button></div></dialog>
+<dialog id="dlg"><div class="dstripe"></div><div class="dbody"><div id="dlgBody"></div><div class="row" style="margin:18px 0 0;justify-content:flex-end"><button class="btn" id="dlgClose">Cerrar</button></div></div></dialog>
 <div id="toast"></div>
 
 <script>
@@ -172,6 +240,45 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 let KEY = "";
 try { KEY = localStorage.getItem("laikaAdminKey") || ""; } catch (e) {}
+
+// ---- The stars behind: twinkling, drifting slowly, now and then one shooting across ----
+(function stars() {
+  const cv = $("stars"), cx = cv.getContext("2d"), still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const tint = ["#ffffff", "#cfe0ff", "#fff3c4", "#ffd6d6", "#d4ffe0"];
+  let w = 0, h = 0, list = [], shoot = null, nextShoot = 4;
+  function size() {
+    const r = devicePixelRatio || 1;
+    w = innerWidth; h = innerHeight;
+    cv.width = w * r; cv.height = h * r; cx.setTransform(r, 0, 0, r, 0, 0);
+    list = Array.from({ length: Math.round(w * h / 5200) }, () => ({ x: Math.random() * w, y: Math.random() * h, r: Math.random() * 1.3 + .3,
+      s: Math.random() * .12 + .02, p: Math.random() * 6.28, f: Math.random() * 1.5 + .5, c: tint[Math.random() * tint.length | 0] }));
+  }
+  function frame(t) {
+    t /= 1000;
+    cx.clearRect(0, 0, w, h);
+    for (const s of list) {
+      if (!still) { s.y += s.s; s.x += s.s * .35; if (s.y > h) s.y = 0; if (s.x > w) s.x = 0; }
+      cx.globalAlpha = still ? .7 : .35 + .65 * (.5 + .5 * Math.sin(t * s.f + s.p));
+      cx.fillStyle = s.c;
+      cx.beginPath(); cx.arc(s.x, s.y, s.r, 0, 6.283); cx.fill();
+    }
+    if (!still) {
+      if (!shoot && t > nextShoot) shoot = { x: Math.random() * w * .7, y: Math.random() * h * .4, at: t };
+      if (shoot) {
+        const k = (t - shoot.at) / .9, x = shoot.x + k * 380, y = shoot.y + k * 170;
+        const g = cx.createLinearGradient(x - 90, y - 40, x, y);
+        g.addColorStop(0, "rgba(255,255,255,0)"); g.addColorStop(1, "rgba(255,255,255," + (1 - k) + ")");
+        cx.globalAlpha = 1; cx.strokeStyle = g; cx.lineWidth = 1.6;
+        cx.beginPath(); cx.moveTo(x - 90, y - 40); cx.lineTo(x, y); cx.stroke();
+        if (k >= 1) { shoot = null; nextShoot = t + 6 + Math.random() * 8; }
+      }
+    }
+    cx.globalAlpha = 1;
+    if (!still) requestAnimationFrame(frame);
+  }
+  size(); addEventListener("resize", size);
+  requestAnimationFrame(frame);
+})();
 
 async function api(cmd, body) {
   const r = await fetch("/admin/api/" + cmd, { method: "POST", headers: { "content-type": "application/json", "x-admin-key": KEY }, body: JSON.stringify(body || {}) });
@@ -189,7 +296,7 @@ function toast(msg, err) {
 async function act(fn, ok) {
   try { await fn(); if (ok) toast(ok); return true; } catch (e) { toast(e.message, true); return false; }
 }
-function server(ok, text) { $("srv").className = "srv " + (ok ? "ok" : "bad"); $("srvText").textContent = text; }
+function server(ok, html) { $("srv").className = "status " + (ok ? "ok" : "bad"); $("srvText").innerHTML = html; }
 
 const fmtDate = (t) => (t ? new Date(t * 1000).toLocaleDateString("es", { year: "numeric", month: "2-digit", day: "2-digit" }) : "—");
 const fmtTime = (t) => new Date(t * 1000).toLocaleString("es", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -201,13 +308,20 @@ function ago(now, t) {
   return "hace " + Math.floor(s / 86400) + " d";
 }
 function dur(s) { s = Math.max(0, s); return s < 3600 ? Math.floor(s / 60) + " min" : Math.floor(s / 3600) + " h " + String(Math.floor(s % 3600 / 60)).padStart(2, "0"); }
+const played = (m) => (m >= 60 ? Math.floor(m / 60) + " h" : m + " min");
 const banText = (u) => (u.banned >= 2147483647 ? "Suspendido para siempre" : "Suspendido hasta " + fmtDate(u.banned));
+// The N64's four colours, in turn; a player's always the same one (by its name).
+const N64 = ["blue", "red", "yellow", "green"];
+const tone = (name) => N64[[...String(name)].reduce((a, c) => a + c.charCodeAt(0), 0) % 4];
+const avatar = (name, state) => { const c = tone(name); return '<span class="av" style="background:color-mix(in srgb,var(--' + c + ') 24%,transparent);color:var(--' + c + '-t)">' +
+  esc(String(name)[0] || "?").toUpperCase() + '<i class="' + (state || "") + '"></i></span>'; };
+const flag = (cc) => (/^[A-Z]{2}$/.test(cc || "") ? '<img class="flag" alt="" loading="lazy" src="https://flagcdn.com/w40/' + cc.toLowerCase() + '.png">' : "") + esc(cc);
 
 // ---- Navigation ----
 const loaders = { res: loadSummary, jug: loadUsers, sal: loadRooms, cha: loadChat, not: loadNews, log: loadLog };
 function show(s) {
   document.querySelectorAll("#nav a[data-s]").forEach((a) => a.classList.toggle("on", a.dataset.s === s));
-  document.querySelectorAll(".sec").forEach((e) => e.classList.toggle("on", e.id === s));
+  document.querySelectorAll(".sec-page").forEach((e) => e.classList.toggle("on", e.id === s));
   try { localStorage.setItem("laikaAdminTab", s); } catch (e) {}
   if (loaders[s]) loaders[s]();
 }
@@ -216,41 +330,51 @@ document.querySelectorAll("[data-reload]").forEach((b) => (b.onclick = () => loa
 
 // ---- Summary ----
 async function loadSummary() {
+  $("today").textContent = "Así va LAIKA 64 en línea · " + new Date().toLocaleDateString("es", { weekday: "long", day: "numeric", month: "long" });
   await act(async () => {
     const d = await api("summary");
-    server(true, d.online + " en línea · " + d.total + " cuentas");
+    server(true, "Servidor en línea · <b>" + d.online + "</b> conectados");
+    $("navRooms").textContent = d.waiting + d.playing || "";
     $("sOnline").textContent = d.online;
     $("sRooms").textContent = d.waiting + d.playing;
     $("sRoomsSub").textContent = d.playing + " jugando · " + d.waiting + " esperando";
     $("sNew").textContent = d.newToday;
     $("sTotal").textContent = d.total + " cuentas en total";
     $("sActive").textContent = d.activeToday;
-    $("sWeek").textContent = "últimos 7 días: " + d.activeWeek;
-    const max = Math.max(1, ...d.perDay.map((x) => x.n));
-    $("chart").innerHTML = d.perDay.length ? d.perDay.map((x) => '<div title="' + x.date + ": " + x.n + '"><b>' + x.n + '</b><i style="height:' + (x.n / max * 100) + '%"></i><span>' + x.date.slice(8) + "</span></div>").join("") : '<p class="empty">Sin datos</p>';
-    $("topGames").innerHTML = "<tr><th>Juego</th><th>Horas</th><th>Jugadores</th></tr>" + (d.games.length ? d.games.map((g) => "<tr><td>" + esc(g.game) + "</td><td>" + (g.minutes / 60).toFixed(1) + "</td><td>" + g.players + "</td></tr>").join("") : '<tr><td colspan="3" class="empty">Nadie jugó en línea esta semana</td></tr>');
+    $("sWeek").textContent = d.activeWeek + " en los últimos 7 días";
+    const days = d.perDay.slice(-14), max = Math.max(1, ...days.map((x) => x.n));
+    $("spark").innerHTML = days.slice(-7).map((x) => '<i style="height:' + Math.max(8, x.n / max * 100) + '%"></i>').join("");
+    $("chart").innerHTML = days.length ? days.map((x, i) => { const c = N64[i % 4];
+      return '<div title="' + x.date + ": " + x.n + '"><b>' + x.n + '</b><i style="height:' + (x.n / max * 100) + "%;background:linear-gradient(0deg,color-mix(in srgb,var(--" + c + ") 70%,#000),var(--" + c + '))"></i><span>' + x.date.slice(8) + "</span></div>"; }).join("")
+      : '<p class="empty">Sin datos</p>';
+    const top = Math.max(1, ...d.games.map((g) => g.minutes));
+    $("topGames").innerHTML = d.games.length ? d.games.map((g, i) => '<div class="game"><span class="r">' + (i + 1) + '</span><div class="bar"><div title="' + esc(g.game) + '">' + esc(g.game) +
+      '</div><p><i style="width:' + (g.minutes / top * 100) + "%;background:var(--" + N64[(i + 1) % 4] + ')"></i></p></div><span class="h">' + played(g.minutes) + " · " + g.players + " 👤</span></div>").join("")
+      : '<p class="empty">Nadie jugó en línea esta semana</p>';
   });
 }
 
 // ---- Players ----
-let uOffset = 0, uTimer = 0;
+let uOffset = 0, uTimer = 0, uFilter = "all";
 $("uq").oninput = () => { clearTimeout(uTimer); uTimer = setTimeout(() => { uOffset = 0; loadUsers(); }, 300); };
-$("uf").onchange = () => { uOffset = 0; loadUsers(); };
+$("uf").onclick = (e) => { const f = e.target.dataset.f; if (!f) return; uFilter = f; uOffset = 0;
+  $("uf").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.f === f)); loadUsers(); };
 $("uPrev").onclick = () => { uOffset = Math.max(0, uOffset - 50); loadUsers(); };
 $("uNext").onclick = () => { uOffset += 50; loadUsers(); };
 async function loadUsers() {
   await act(async () => {
-    const d = await api("users", { q: $("uq").value, filter: $("uf").value, offset: uOffset });
+    const d = await api("users", { q: $("uq").value, filter: uFilter, offset: uOffset });
     $("uPrev").disabled = uOffset === 0; $("uNext").disabled = !d.more;
-    $("users").innerHTML = "<tr><th>Gamertag</th><th>País</th><th>Estado</th><th>Minutos</th><th>Alta</th><th>Ping</th><th></th></tr>" +
+    $("uSub").textContent = d.users.length ? "Del " + (uOffset + 1) + " al " + (uOffset + d.users.length) + (d.more ? " · hay más" : "") : "Nadie con ese filtro";
+    $("users").innerHTML = "<tr><th>Jugador</th><th>País</th><th>Estado</th><th>Tiempo</th><th>Alta</th><th>Ping</th><th class=\"act\">Acciones</th></tr>" +
       (d.users.length ? d.users.map((u) => {
         const on = d.now - u.seen < d.online, ban = u.banned > d.now;
-        const st = ban ? '<span class="pill r">' + esc(banText(u)) + "</span>" : on ? (u.status ? '<span class="pill g">' + esc(u.status) + "</span>" : '<span class="pill">En el menú</span>') : '<span class="pill">' + ago(d.now, u.seen) + "</span>";
-        return "<tr><td><span class=\"dot " + (ban ? "ban" : on ? "on" : "") + '"></span><span class="link" data-user="' + u.id + '">' + esc(u.name) + "</span></td><td>" + esc(u.country) + "</td><td>" + st +
-          "</td><td>" + u.minutes + "</td><td>" + fmtDate(u.created) + "</td><td>" + (on && u.ms ? u.ms + " ms" : "—") + '</td><td><button class="btn" data-user="' + u.id + '">Ver</button> ' +
+        const st = ban ? '<span class="pill r">' + esc(banText(u)) + "</span>" : on ? (u.status ? '<span class="pill g">' + esc(u.status) + "</span>" : '<span class="pill b">En el menú</span>') : '<span class="pill">' + ago(d.now, u.seen) + "</span>";
+        return "<tr><td>" + avatar(u.name, ban ? "ban" : on ? "on" : "") + '<span class="link" data-user="' + u.id + '">' + esc(u.name) + "</span></td><td>" + flag(u.country) + "</td><td>" + st +
+          "</td><td>" + played(u.minutes) + "</td><td>" + fmtDate(u.created) + "</td><td>" + (on && u.ms ? u.ms + " ms" : "—") + '</td><td class="act"><button class="btn" data-user="' + u.id + '">Ver</button> ' +
           '<button class="btn" data-rename="' + u.id + '" data-name="' + esc(u.name) + '">Renombrar</button> ' +
-          '<button class="btn" data-warn="' + u.id + '" data-name="' + esc(u.name) + '">Advertir</button> ' +
-          (ban ? '<button class="btn" data-unban="' + u.id + '">Quitar suspensión</button>' : '<button class="btn r" data-ban="' + u.id + '" data-name="' + esc(u.name) + '">Suspender</button>') + "</td></tr>";
+          '<button class="btn y" data-warn="' + u.id + '" data-name="' + esc(u.name) + '">Advertir</button> ' +
+          (ban ? '<button class="btn b" data-unban="' + u.id + '">Quitar suspensión</button>' : '<button class="btn r" data-ban="' + u.id + '" data-name="' + esc(u.name) + '">Suspender</button>') + "</td></tr>";
       }).join("") : '<tr><td colspan="7" class="empty">Nadie</td></tr>');
   });
 }
@@ -291,7 +415,7 @@ document.addEventListener("click", async (e) => {
 });
 const WARN_TEXT = "Tu gamertag fue cambiado por no respetar las normas. Elige otro en Mi perfil. Si se repite, tu cuenta será suspendida.";
 function refresh() {
-  const s = document.querySelector(".sec.on").id;
+  const s = document.querySelector(".sec-page.on").id;
   if (loaders[s]) loaders[s]();
   if ($("dlg").open && openUser.id) openUser(openUser.id);
 }
@@ -300,18 +424,18 @@ async function openUser(id) {
   openUser.id = id;
   await act(async () => {
     const d = await api("user", { id }), u = d.user, on = d.now - u.seen < d.online, ban = u.banned > d.now;
-    $("dlgBody").innerHTML = "<h3><span class=\"dot " + (ban ? "ban" : on ? "on" : "") + '"></span>' + esc(u.name) + " <span class=\"note\">#" + u.id + "</span></h3>" +
-      '<div class="kv"><span>País</span><span>' + esc(u.country) + "</span><span>Alta</span><span>" + fmtDate(u.created) + "</span><span>Visto</span><span>" + (on ? "En línea" + (u.status ? " · " + esc(u.status) : "") : ago(d.now, u.seen)) +
-      "</span><span>Minutos</span><span>" + u.minutes + "</span><span>Avatar</span><span>" + u.avatar + "</span>" +
-      (ban ? '<span>Suspensión</span><span class="pill r" style="justify-self:start">' + esc(banText(u)) + (u.ban_note ? " · " + esc(u.ban_note) : "") + "</span>" : "") +
+    $("dlgBody").innerHTML = "<h2>" + avatar(u.name, ban ? "ban" : on ? "on" : "") + esc(u.name) + ' <span class="note">#' + u.id + "</span></h2>" +
+      '<div class="kv"><span>País</span><span>' + flag(u.country) + "</span><span>Alta</span><span>" + fmtDate(u.created) + "</span><span>Visto</span><span>" + (on ? "En línea" + (u.status ? " · " + esc(u.status) : "") : ago(d.now, u.seen)) +
+      "</span><span>Tiempo jugado</span><span>" + played(u.minutes) + "</span><span>Avatar</span><span>" + u.avatar + "</span>" +
+      (ban ? '<span>Suspensión</span><span><span class="pill r">' + esc(banText(u)) + (u.ban_note ? " · " + esc(u.ban_note) : "") + "</span></span>" : "") +
       (d.held.length ? "<span>Nombres reservados</span><span>" + d.held.map((h) => esc(h.lower)).join(", ") + "</span>" : "") + "</div>" +
       '<div class="row"><button class="btn" data-rename="' + u.id + '" data-name="' + esc(u.name) + '">Renombrar</button>' +
-      '<button class="btn" data-warn="' + u.id + '" data-name="' + esc(u.name) + '">Advertir</button>' +
-      (ban ? '<button class="btn" data-unban="' + u.id + '">Quitar suspensión</button>' : '<button class="btn r" data-ban="' + u.id + '" data-name="' + esc(u.name) + '">Suspender</button>') + "</div>" +
-      '<div class="grid2"><div><h3>Juegos</h3><table>' + (d.games.map((g) => "<tr><td class=\"wrap\">" + esc(g.game) + "</td><td>" + g.minutes + " min</td></tr>").join("") || '<tr><td class="empty">—</td></tr>') + "</table></div>" +
-      "<div><h3>Amigos (" + d.friends.length + ")</h3><p>" + (d.friends.map((f) => '<span class="link" data-user="' + f.id + '">' + esc(f.name) + "</span>").join(", ") || '<span class="note">—</span>') + "</p></div></div>" +
-      "<h3>Chat general</h3><div class=\"chat\">" + (d.chat.map((m) => '<div><span class="x">' + esc(m.text) + '</span><span class="w">' + ago(d.now, m.at) + '</span><button class="btn r" data-chatdel="' + m.id + '">Borrar</button></div>').join("") || '<p class="empty">Sin mensajes</p>') + "</div>" +
-      "<h3>Salas</h3><table>" + (d.rooms.map((r) => "<tr><td>" + fmtTime(r.at) + "</td><td>" + esc(r.code) + "</td><td>" + whatText(r.what) + "</td></tr>").join("") || '<tr><td class="empty">—</td></tr>') + "</table>";
+      '<button class="btn y" data-warn="' + u.id + '" data-name="' + esc(u.name) + '">Advertir</button>' +
+      (ban ? '<button class="btn b" data-unban="' + u.id + '">Quitar suspensión</button>' : '<button class="btn r" data-ban="' + u.id + '" data-name="' + esc(u.name) + '">Suspender</button>') + "</div>" +
+      '<div class="cols"><div><h4>Juegos</h4><table>' + (d.games.map((g) => "<tr><td class=\"wrap\">" + esc(g.game) + "</td><td>" + played(g.minutes) + "</td></tr>").join("") || '<tr><td class="empty">—</td></tr>') + "</table></div>" +
+      "<div><h4>Amigos (" + d.friends.length + ")</h4><p>" + (d.friends.map((f) => '<span class="link" data-user="' + f.id + '">' + esc(f.name) + "</span>").join(", ") || '<span class="note">—</span>') + "</p></div></div>" +
+      "<h4>Chat general</h4><div class=\"chat\">" + (d.chat.map((m) => '<div><span class="x">' + esc(m.text) + '</span><span class="w">' + ago(d.now, m.at) + '</span><button class="btn r" data-chatdel="' + m.id + '">Borrar</button></div>').join("") || '<p class="empty">Sin mensajes</p>') + "</div>" +
+      "<h4>Salas</h4><table>" + (d.rooms.map((r) => "<tr><td>" + fmtTime(r.at) + "</td><td>" + esc(r.code) + "</td><td>" + whatText(r.what) + "</td></tr>").join("") || '<tr><td class="empty">—</td></tr>') + "</table>";
     if (!$("dlg").open) $("dlg").showModal();
   });
 }
@@ -321,10 +445,11 @@ $("dlgClose").onclick = () => { openUser.id = 0; $("dlg").close(); };
 async function loadRooms() {
   await act(async () => {
     const d = await api("rooms");
-    $("rooms").innerHTML = "<tr><th>Código</th><th>Nombre</th><th>Juego</th><th>Jugadores</th><th>Estado</th><th>Desde</th><th></th></tr>" +
-      (d.rooms.length ? d.rooms.map((r) => "<tr><td>" + esc(r.code) + "</td><td>" + esc(r.name) + (r.locked ? " 🔒" : "") + (r.lan ? ' <span class="pill">cable</span>' : "") + '</td><td class="wrap">' + esc(r.game) +
-        '</td><td class="wrap">' + esc(r.started ? r.tags.split(",").join(", ") : r.host) + " (" + r.players + "/" + r.size + ")</td><td>" + (r.started ? '<span class="pill g">Jugando</span>' : '<span class="pill y">Esperando</span>') +
-        "</td><td>" + (r.started ? dur(d.now - r.started) : "—") + '</td><td><button class="btn" data-roomsay="' + esc(r.code) + '">Mensaje</button> <button class="btn r" data-closeroom="' + esc(r.code) + '">Cerrar</button></td></tr>').join("")
+    $("navRooms").textContent = d.rooms.length || "";
+    $("rooms").innerHTML = "<tr><th>Código</th><th>Nombre</th><th>Juego</th><th>Jugadores</th><th>Estado</th><th>Desde</th><th class=\"act\">Acciones</th></tr>" +
+      (d.rooms.length ? d.rooms.map((r) => "<tr><td><b>" + esc(r.code) + "</b></td><td>" + esc(r.name) + (r.locked ? " 🔒" : "") + (r.lan ? ' <span class="pill b">cable</span>' : "") + '</td><td class="wrap">' + esc(r.game) +
+        '</td><td class="wrap">' + esc(r.started ? r.tags.split(",").join(", ") : r.host) + ' <span class="note">(' + r.players + "/" + r.size + ")</span></td><td>" + (r.started ? '<span class="pill g">Jugando</span>' : '<span class="pill y">Esperando</span>') +
+        "</td><td>" + (r.started ? dur(d.now - r.started) : "—") + '</td><td class="act"><button class="btn" data-roomsay="' + esc(r.code) + '">Mensaje</button> <button class="btn r" data-closeroom="' + esc(r.code) + '">Cerrar</button></td></tr>').join("")
         : '<tr><td colspan="7" class="empty">No hay salas abiertas</td></tr>');
   });
 }
@@ -377,9 +502,9 @@ async function loadNews() {
   await act(async () => {
     const d = await api("news");
     newsItems = d.news; newsLangs = d.langs;
-    $("news").innerHTML = "<tr><th>Fecha</th><th>Título</th><th>Idiomas</th><th></th></tr>" + (newsItems.length ? newsItems.map((it, i) => {
+    $("news").innerHTML = "<tr><th>Fecha</th><th>Título</th><th>Idiomas</th><th class=\"act\">Acciones</th></tr>" + (newsItems.length ? newsItems.map((it, i) => {
       const t = (it.langs.es || it.langs.en || Object.values(it.langs)[0] || {}).title;
-      return "<tr><td>" + esc(it.date) + '</td><td class="wrap">' + esc(t) + "</td><td>" + Object.keys(it.langs).length + '</td><td><button class="btn" data-newsedit="' + i + '">Editar</button> <button class="btn r" data-newsdel="' + i + '">Borrar</button></td></tr>';
+      return "<tr><td>" + esc(it.date) + '</td><td class="wrap"><b>' + esc(t) + '</b></td><td><span class="pill b">' + Object.keys(it.langs).length + '</span></td><td class="act"><button class="btn" data-newsedit="' + i + '">Editar</button> <button class="btn r" data-newsdel="' + i + '">Borrar</button></td></tr>';
     }).join("") : '<tr><td colspan="4" class="empty">Sin noticias</td></tr>');
   });
 }

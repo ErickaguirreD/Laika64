@@ -16,6 +16,8 @@
 //   log {q}                       the rooms' comings and goings (room_log)
 
 import PAGE_HTML from "./admin.html";
+import LOGO from "./admin_logo.webp";
+import ICON from "./admin_icon.png";
 
 const LAIKA_AVATAR = 63;           // the team's
 const LAIKA_ID = 1;                // LAIKA_OFICIAL: the account the warnings come from
@@ -32,6 +34,10 @@ export async function adminRoute(request, url, env, h) {
   if (url.pathname === "/admin" || url.pathname === "/admin/")
     return new Response(PAGE_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
       "x-frame-options": "DENY", "referrer-policy": "no-referrer" } });
+  // The page's pictures: the LAIKA 64 logo and its icon.
+  if (url.pathname === "/admin/logo.webp" || url.pathname === "/admin/icon.png")
+    return new Response(url.pathname.endsWith(".webp") ? LOGO : ICON, { headers: { "content-type": url.pathname.endsWith(".webp") ? "image/webp" : "image/png",
+      "cache-control": "public, max-age=86400" } });
   const m = /^\/admin\/api\/([a-z]+)$/.exec(url.pathname);
   if (!m || request.method !== "POST") return json({ error: "not found" }, 404);
   if (!env.ADMIN_KEY) return json({ error: "ADMIN_KEY sin configurar" }, 503);
