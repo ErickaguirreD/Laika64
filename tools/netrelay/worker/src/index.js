@@ -81,11 +81,13 @@ const MAX_REGISTER_PER_HOUR = 5; // per address
 const TAG_RE = /^[A-Za-z0-9_]{3,15}$/;
 // Words no gamertag may have (lower case, looked for with the digits read as letters and the _ left out): a new one or a
 // rename with them is refused as an invalid name. Gamertags renamed for them keep their old name held for good (held_names).
-const BAD_WORDS = ["backshot", "chiludo", "chuj", "huj", "vsf"];
+const BAD_WORDS = ["backshot", "chiludo", "chuj", "huj", "vsf", "mdfckr", "motherfuck", "fuck", "weed", "kush"];
+const NAME_OK = ["kushina", "tweed"];   // real names holding one of them (taken out before looking)
 const LEET = { 0: "o", 1: "i", 3: "e", 4: "a", 5: "s", 7: "t", 8: "b" };
 function badName(tag) {
-  const t = tag.toLowerCase().replace(/_/g, "");
-  const plain = t.replace(/[0-9]/g, (d) => LEET[d] ?? d);
+  const ok = (n) => NAME_OK.reduce((x, w) => x.split(w).join(""), n);
+  const t = ok(tag.toLowerCase().replace(/_/g, ""));
+  const plain = ok(t.replace(/[0-9]/g, (d) => LEET[d] ?? d));
   // (a short one only at the start or the end: "huj" is in real names too)
   const has = (n, w) => (w.length > 3 ? n.includes(w) : n.startsWith(w) || n.endsWith(w));
   return BAD_WORDS.some((w) => has(t, w) || has(plain, w));
