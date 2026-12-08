@@ -582,6 +582,33 @@ async function latestRelease() {
   return latestCache.v;
 }
 
+// ---- LAIKA Launch (the console dashboard): who is online, the rooms and the games, without signing in ----
+// /v1/launch: "N	<online>	<rooms>	<games>", then "U	<name>	<country>	<avatar>	<status>	<in a room>	<playing s>",
+// "R	<host>	<avatar>	<players>	<size>	<game>	<name>	<locked>" and "G	<game>	<seconds>	<players>". Every console
+// of every dashboard asks this every 30 s: the answer is kept that long by each isolate (the Cache API does nothing on
+// workers.dev), so D1 is read at most twice a minute per isolate, and the lobby's Durable Object never.
+const LAUNCH_KEEP_MS = 30000;
+let launchCache = { at: 0, lines: null };
+
+async function launchList(env) {
+  if (launchCache.lines && Date.now() - launchCache.at < LAUNCH_KEEP_MS) return launchCache.lines;
+  const db = env.DB, t = now();
+  const [rooms, online, count] = await db.batch([
+    db.prepare("SELECT host, avatar, players, size, game, name, locked, started, tags FROM rooms WHERE updated > ? OR (started > 0 AND updated > ?) " +
+      "ORDER BY started, updated DESC LIMIT 30").bind(t - ROOM_LIST_S, t - ROOM_LIST_PLAY_S),
+    db.prepare("SELECT name, country, avatar, status, room, playing FROM users WHERE seen > ? AND banned < ? ORDER BY (status <> '') DESC, room DESC, lower LIMIT ?")
+      .bind(t - ONLINE_S, t, LOBBY_USERS),
+    db.prepare("SELECT COUNT(*) AS n FROM users WHERE seen > ? AND banned < ?").bind(t - ONLINE_S, t),
+  ]);
+  const waiting = rooms.results.filter((r) => !r.started), playing = rooms.results.filter((r) => r.started);
+  const lines = ["OK", ["N", count.results[0].n, waiting.length, playing.length].join("	"),
+    ...online.results.map((u) => ["U", u.name, u.country, u.avatar, clean(u.status ?? "", 40), u.room ? 1 : 0, u.playing ? Math.max(0, t - u.playing) : 0].join("	")),
+    ...waiting.map((r) => ["R", r.host, r.avatar, r.players, r.size, clean(r.game ?? "", 60), clean(r.name ?? "", 40), r.locked ? 1 : 0].join("	")),
+    ...playing.map((r) => ["G", clean(r.game ?? "", 60), Math.max(0, t - r.started), clean(r.tags ?? "", 120)].join("	"))];
+  launchCache = { at: Date.now(), lines };
+  return lines;
+}
+
 // ---- The admin panel (/admin, admin.js): the helpers it shares with the rest ----
 function admin(request, url, env) {
   return adminRoute(request, url, env, { now, dayOf, weekOf, clean, sha256, badName, lobbyBump, TAG_RE, ONLINE_S, ROOM_LIST_S,
@@ -597,6 +624,14 @@ export default {
     if (m[1] === "room") return room(request, url, env);
     if (m[1] === "inbox") return inbox(request, url, env);
     if (m[1] === "lobbyws") return lobbySocket(request, url, env);
+    if (m[1] === "launch") {
+      try {
+        return reply(await launchList(env));
+      } catch (e) {
+        console.log("launch failed: " + e);
+        return reply(["ERR server"], 500);
+      }
+    }
     try {
       return reply(await profiles(m[1], url.searchParams, request, env));
     } catch (e) {
