@@ -43,6 +43,7 @@
 #include "xb_hirespack.h"
 #include "xb_preview.h"
 #include "xb_launch_promo.h"
+#include "xb_intro_parts.h"
 
 #define PREVIEW_DELAY 1.0f   // seconds the list's selection rests before its video plays
 
@@ -8226,9 +8227,9 @@ static int (*s_splashLoad)(IDirect3DDevice9 *dev);
 #define INTRO_MARK 210.0f   // the mark's square
 #define INTRO_NAME_W 400.0f
 #define INTRO_NAME_DY 162.0f   // the name's middle under the mark's
-static void intro_logo(float cx, float my, float k, float open, float a)
+static void intro_logo(float cx, float my, float k, float open, float a, int withMark = 1)
 {
-    IDirect3DTexture9 *mark = UiLaikaEmblem(), *name;
+    IDirect3DTexture9 *mark = withMark ? UiLaikaEmblem() : NULL, *name;
     int nw = 0, nh = 0;
     const int al = a <= 0 ? 0 : a >= 1 ? 255 : (int)(a * 255);
     if (!al) return;
@@ -8325,19 +8326,144 @@ static float intro_speed(float u)
     return 0.05f;
 }
 
+// The emblem in parts for the intro (xb_intro_parts.h): Laika, the cubes behind her, their edges; the same square,
+// on top of each other they are the emblem (UiLaikaEmblem).
+enum { INTRO_LAIKA, INTRO_CUBES, INTRO_EDGES, INTRO_PARTS };
+enum { INTRO_RISE, INTRO_DROP, INTRO_LIGHT_FILL, INTRO_GROW, INTRO_STYLES };
+static IDirect3DTexture9 *s_introPart[INTRO_PARTS];
+
+// The part of `tex` between (u0, v0) and (u1, v1) (of its square), where it is in the emblem drawn `size` wide round
+// (cx, cy), moved by dy, turned by `turn` (radians) round the middle.
+static void intro_part(IDirect3DTexture9 *tex, float cx, float cy, float size, float u0, float v0, float u1, float v1,
+                       float dy, float turn, D3DCOLOR color)
+{
+    const float cs = cosf(turn), sn = sinf(turn);
+    float px[4], py[4], xy[6], uv[6];
+    int i;
+    if (!tex || size < 1 || !(color >> 24)) return;
+    for (i = 0; i < 4; i++)
+    {
+        const float u = (i & 1) ? u1 : u0, v = (i & 2) ? v1 : v0, x = (u - 0.5f) * size, y = (v - 0.5f) * size;
+        px[i] = cx + x * cs - y * sn;
+        py[i] = cy + dy + x * sn + y * cs;
+    }
+    UiQuadsBegin(tex);
+    xy[0] = px[0]; xy[1] = py[0]; xy[2] = px[1]; xy[3] = py[1]; xy[4] = px[2]; xy[5] = py[2];
+    uv[0] = u0; uv[1] = v0; uv[2] = u1; uv[3] = v0; uv[4] = u0; uv[5] = v1;
+    UiTrisAdd(xy, uv, color);
+    xy[0] = px[1]; xy[1] = py[1]; xy[2] = px[3]; xy[3] = py[3]; xy[4] = px[2]; xy[5] = py[2];
+    uv[0] = u1; uv[1] = v0; uv[2] = u1; uv[3] = v1; uv[4] = u0; uv[5] = v1;
+    UiTrisAdd(xy, uv, color);
+    UiQuadsEnd();
+}
+
+// Overshooting a little before settling (the boxes' bounce, the growing cubes).
+static float intro_back(float x)
+{
+    const float c = 1.70158f;
+    x = x < 0 ? 0.0f : x > 1 ? 1.0f : x;
+    return 1 + (c + 1) * (x - 1) * (x - 1) * (x - 1) + c * (x - 1) * (x - 1);
+}
+
+// The cubes forming behind Laika, `u` seconds after the jump, in the intro's `style`: rising from below (revealed
+// bottom to top, a light on the edge), dropping one by one (navy, the middle, green, a bounce each), drawn in light
+// then filled with their colours, or growing out from behind her. At `size` round (cx, my), times `fade`.
+#define INTRO_CUBES_AT 1.8f   // when they begin (Laika has arrived: 1.6)
+static void intro_cubes(int style, float u, float cx, float my, float size, float fade)
+{
+    IDirect3DTexture9 *cubes = s_introPart[INTRO_CUBES];
+    const float t = u - INTRO_CUBES_AT;
+    if (t <= 0) return;
+    if (style == INTRO_RISE)
+    {
+        const float r = wiz_ease(t / 0.9f), lift = (1 - r) * 48, top = 1 - r;
+        intro_part(cubes, cx, my, size, 0, top, 1, 1, top * size + lift, 0, D3DCOLOR_ARGB((int)(255 * fade), 255, 255, 255));
+        if (r > 0 && r < 1)
+        {
+            const float y = my - size * 0.5f + top * size + lift;
+            UiShadow(cx - size * 0.42f, y - 5, size * 0.84f, 10, 5, 14, D3DCOLOR_ARGB((int)(230 * fade), 200, 220, 255));
+        }
+    }
+    else if (style == INTRO_DROP)
+    {
+        static const float cut[4] = { 0.0f, 0.36f, 0.62f, 1.0f };
+        int i;
+        for (i = 0; i < 3; i++)
+        {
+            const float k = (t - i * 0.22f) / 0.45f;
+            if (k <= 0) continue;
+            intro_part(cubes, cx, my, size, cut[i], 0, cut[i + 1], 1, -(1 - intro_back(k)) * 280, 0,
+                       D3DCOLOR_ARGB((int)(255 * (k * 2 > 1 ? 1 : k * 2) * fade), 255, 255, 255));
+        }
+    }
+    else if (style == INTRO_LIGHT_FILL)
+    {
+        const float e = wiz_ease(t / 0.55f), f = wiz_ease((t - 0.55f) / 0.5f);
+        intro_part(s_introPart[INTRO_EDGES], cx, my, size, 0, 0, 1, 1, 0, 0, D3DCOLOR_ARGB((int)(255 * e * (1 - 0.7f * f) * fade), 130, 190, 255));
+        intro_part(cubes, cx, my, size, 0, 0, 1, 1, 0, 0, D3DCOLOR_ARGB((int)(255 * f * fade), 255, 255, 255));
+        if (t > 0.5f && t < 0.95f)
+        {
+            const float g = 1 - fabsf(t - 0.67f) / 0.28f;
+            UiShadow(cx - size * 0.55f, my - size * 0.45f, size * 1.1f, size * 0.9f, size * 0.4f, 90, D3DCOLOR_ARGB((int)(90 * (g > 0 ? g : 0) * fade), 220, 230, 255));
+        }
+    }
+    else
+    {
+        const float g = intro_back(t / 0.7f), k = g > 1 ? 1.0f : g;
+        if (g > 0.02f)
+            intro_part(cubes, cx, my, size * (g < 0.05f ? 0.05f : g), 0, 0, 1, 1, 0, (1 - k) * 0.21f,
+                       D3DCOLOR_ARGB((int)(255 * (g * 1.6f > 1 ? 1 : g * 1.6f) * fade), 255, 255, 255));
+    }
+}
+
+// When the cubes are whole (the flash), each way.
+static float intro_cubes_done(int style)
+{
+    static const float done[INTRO_STYLES] = { 0.9f, 1.0f, 1.05f, 0.7f };
+    return INTRO_CUBES_AT + done[style];
+}
+
+// Another way than the last start's, at random (game:\config\intro.txt keeps it, as Online play's tunnels).
+static int intro_pick(void)
+{
+    unsigned seed = GetTickCount() ^ 0x9E3779B9u;
+    int last = -1, k;
+    FILE *f = fopen("game:\\config\\intro.txt", "r");
+    if (f) { if (fscanf(f, "%d", &last) != 1) last = -1; fclose(f); }
+    seed = seed * 1664525u + 1013904223u;
+    k = (int)((seed >> 8) % INTRO_STYLES);
+    if (k == last) k = (k + 1 + (int)((seed >> 20) % (INTRO_STYLES - 1))) % INTRO_STYLES;
+    f = fopen("game:\\config\\intro.txt", "w");
+    if (f) { fprintf(f, "%d\n", k); fclose(f); }
+    return k;
+}
+
 // The intro: still stars twinkling while the list loads behind it (s_splashLoad; at least 0.9 s, at most 8),
-// "Loading..." under them when it takes long; then the jump to hyperspace - the stars stretch, the mark flies in
-// from their vanishing point, a flash as it arrives, the stars slow back to points - the name opening from its
-// middle, and who made it, small, at the bottom. A, B or START skip it once the list is loaded.
+// "Loading..." under them when it takes long; then the jump to hyperspace - the stars stretch, Laika flies in alone
+// from their vanishing point, a flash as she arrives, the stars slow back to points - the logo's cubes forming behind
+// her (intro_cubes: one of four ways at random), a flash when whole, the name opening from its middle, and who made
+// it, small, at the bottom. A, B or START skip it once the list is loaded.
+#define INTRO_NAME_AT (INTRO_CUBES_AT + 1.3f)
 static void wiz_splash(IDirect3DDevice9 *dev)
 {
-    const float start = UiTime(), cx = UI_WIDTH * 0.5f, my = UI_HEIGHT * 0.5f - 50, waitMax = 8.0f;
+    const float start = UiTime(), cx = UI_WIDTH * 0.5f, my = UI_HEIGHT * 0.5f - 50, waitMax = 8.0f, total = INTRO_NAME_AT + 2.4f;
+    const int style = intro_pick();
+    static const unsigned char *const png[INTRO_PARTS] = { s_introLaikaPng, s_introCubesPng, s_introEdgesPng };
+    static const u32 pngSize[INTRO_PARTS] = { sizeof(s_introLaikaPng), sizeof(s_introCubesPng), sizeof(s_introEdgesPng) };
     float jumpAt = -1, last = start;
-    int loaded = s_splashLoad ? 0 : 1;
+    int loaded = s_splashLoad ? 0 : 1, i;
     UiInput in;
     s_splashShown = 1;
     UiInputInit(&in);
     intro_stars_init(cx, my);
+    for (i = 0; i < INTRO_PARTS; i++)
+    {
+        int w = 0, h = 0;
+        u8 *px = h64_png_decode(png[i], pngSize[i], &w, &h, INTRO_PART_SIDE * INTRO_PART_SIDE);
+        s_introPart[i] = px ? UiImageCreate(dev, px, w, h) : NULL;
+        free(px);
+    }
+    H64_INFO("[menu] intro style %d", style);
     for (;;)
     {
         const float now = UiTime(), t = now - start, dt = now - last > 0.1f ? 0.1f : now - last;
@@ -8351,8 +8477,8 @@ static void wiz_splash(IDirect3DDevice9 *dev)
             xb_audio_ui_sound(XB_SFX_LAUNCH);
         }
         u = jumpAt < 0 ? -1.0f : t - jumpAt;
-        if (u >= 4.3f || (jumpAt >= 0 && (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)))) break;
-        fade = (t < 0.35f ? t / 0.35f : 1.0f) * (u > 3.9f ? (4.3f - u) / 0.4f : 1.0f);
+        if (u >= total || (jumpAt >= 0 && (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)))) break;
+        fade = (t < 0.35f ? t / 0.35f : 1.0f) * (u > total - 0.4f ? (total - u) / 0.4f : 1.0f);
         dev->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 2, 2, 8), 1.0f, 0);
         UiBegin(dev);
         {
@@ -8366,23 +8492,37 @@ static void wiz_splash(IDirect3DDevice9 *dev)
             const float pa = (t - 2.0f < 0.5f ? (t - 2.0f) / 0.5f : 1.0f) * (0.55f + 0.25f * sinf(t * 3));
             UiText(UI_REGULAR, 17, cx, UI_HEIGHT - 52, D3DCOLOR_ARGB((int)(255 * pa), 150, 150, 175), Tr(T_INTRO_LOADING), UI_CENTER);
         }
-        // the mark: from a speck at the vanishing point to its size, a little overshoot as it arrives
+        // Laika: from a speck at the vanishing point to her size, a little overshoot as she arrives; the cubes forming
+        // behind her; the name (intro_logo without its mark) once they are whole
         k = wiz_ease((u - 0.6f) / 1.0f);
         if (k > 0)
         {
             const float b = u - 1.6f, sc = 0.03f + 0.97f * k + (b > 0 && b < 0.4f ? 0.04f * sinf(b / 0.4f * 3.1416f) : 0.0f);
+            const float al = (k * 2 > 1 ? 1 : k * 2) * fade;
             UiShadow(cx - 130 * sc, my - 120 * sc, 260 * sc, 240 * sc, 120 * sc, 60, D3DCOLOR_ARGB((int)(140 * k * fade), 110, 80, 230));
-            intro_logo(cx, my, sc, wiz_ease((u - 1.9f) / 0.7f), (k * 2 > 1 ? 1 : k * 2) * fade);
+            if (s_introPart[INTRO_LAIKA] && s_introPart[INTRO_CUBES])
+            {
+                intro_cubes(style, u, cx, my, INTRO_MARK * sc, fade);
+                intro_part(s_introPart[INTRO_LAIKA], cx, my, INTRO_MARK * sc, 0, 0, 1, 1, 0, 0, D3DCOLOR_ARGB((int)(255 * al), 255, 255, 255));
+                intro_logo(cx, my, sc, wiz_ease((u - INTRO_NAME_AT) / 0.7f), al, 0);
+            }
+            else intro_logo(cx, my, sc, wiz_ease((u - INTRO_NAME_AT) / 0.7f), al);   // (no parts: the whole mark)
         }
         if (u > 1.55f && u < 2.05f)
         {
-            // the flash as it arrives
+            // the flash as she arrives
             const float fa = 1 - fabsf(u - 1.65f) / 0.4f;
-            UiShadow(cx - 260, my - 170, 520, 340, 170, 120, D3DCOLOR_ARGB((int)(200 * (fa > 0 ? fa : 0)), 235, 230, 255));
+            UiShadow(cx - 200, my - 150, 400, 300, 150, 120, D3DCOLOR_ARGB((int)(160 * (fa > 0 ? fa : 0)), 235, 230, 255));
+        }
+        {
+            // and when the logo is whole
+            const float d = u - intro_cubes_done(style);
+            if (d > 0 && d < 0.45f)
+                UiShadow(cx - 260, my - 170, 520, 340, 170, 120, D3DCOLOR_ARGB((int)(200 * (1 - d / 0.45f) * fade), 235, 230, 255));
         }
         {
             // who made it, at the bottom, after the name
-            const float ca = wiz_ease((u - 2.5f) / 0.8f) * fade;
+            const float ca = wiz_ease((u - INTRO_NAME_AT - 0.6f) / 0.8f) * fade;
             if (ca > 0)
             {
                 static const char who[] = "ErickAguirreD";
@@ -8404,6 +8544,8 @@ static void wiz_splash(IDirect3DDevice9 *dev)
         UiEnd();
         UiPresent(dev);
     }
+    for (i = 0; i < INTRO_PARTS; i++)
+        if (s_introPart[i]) { UiImageRelease(dev, s_introPart[i]); s_introPart[i] = NULL; }
 }
 
 // Leaving LAIKA 64 (main.cpp, before the dashboard): the intro the other way round - the name closing, the mark
