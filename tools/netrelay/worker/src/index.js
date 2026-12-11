@@ -73,6 +73,7 @@
 //   /v1/linkself?g=&t=&dev=                   the dashboard on the same console, with LAIKA 64's token: OK token avatar country
 //   /v1/devices?g=&t=                         the dashboards linked: id name created seen
 //   /v1/unlink?g=&t=&id= | &self=1            one removed (LAIKA 64), or the dashboard asking unlinks itself
+//   /v1/chatread?since=                       the general chat without a profile (as /v1/chat; writing needs one)
 //
 // What is kept: gamertag, country, avatar, the token's hash, last time seen, friends, minutes per
 // game. No addresses: a registration only leaves a salted hash of its address for an hour, to
@@ -341,6 +342,13 @@ async function profiles(cmd, q, request, env) {
   if (cmd === "register") return register(db, q, request, env);
   if (cmd === "whereami") return ["OK\t" + country(request.cf?.country)];
   if (cmd === "linkcode" || cmd === "linkwait") return linkOpen(cmd, q, request, env);
+  if (cmd === "chatread") {
+    // The general chat read without a profile (LAIKA Launch shows it to anyone; writing still needs one: "say").
+    // As "chat": the last 40 after `since`.
+    const since = Math.max(0, parseInt(q.get("since") ?? "0", 10) || 0), t = now();
+    const { results } = await db.prepare("SELECT id, tag, avatar, text, at FROM chat WHERE id > ? ORDER BY id DESC LIMIT 40").bind(since).all();
+    return ["OK", ...results.reverse().map((m) => [m.id, m.tag, m.avatar, m.text, Math.max(0, t - m.at)].join("	"))];
+  }
   const w = await who(db, q);
   if (w === null) return ["ERR auth"];
   if (w.id === BANNED) return ["ERR banned"];
@@ -730,18 +738,21 @@ async function launchPresence(q, env) {
 async function launchList(env) {
   if (launchCache.lines && Date.now() - launchCache.at < LAUNCH_KEEP_MS) return launchCache.lines;
   const db = env.DB, t = now();
-  const [rooms, online, count] = await db.batch([
+  const [rooms, online, count, said] = await db.batch([
     db.prepare("SELECT host, avatar, players, size, game, name, locked, started, tags FROM rooms WHERE updated > ? OR (started > 0 AND updated > ?) " +
       "ORDER BY started, updated DESC LIMIT 30").bind(t - ROOM_LIST_S, t - ROOM_LIST_PLAY_S),
     db.prepare("SELECT name, country, avatar, status, room, playing FROM users WHERE seen > ? AND banned < ? ORDER BY (status <> '') DESC, room DESC, lower LIMIT ?")
       .bind(t - ONLINE_S, t, LOBBY_USERS),
     db.prepare("SELECT COUNT(*) AS n FROM users WHERE seen > ? AND banned < ?").bind(t - ONLINE_S, t),
+    // the general chat's newest message (LAIKA Launch's home shows it: no chat requests of its own while closed)
+    db.prepare("SELECT id, tag, avatar, text FROM chat ORDER BY id DESC LIMIT 1"),
   ]);
   const waiting = rooms.results.filter((r) => !r.started), playing = rooms.results.filter((r) => r.started);
   const lines = ["OK", ["N", count.results[0].n, waiting.length, playing.length].join("	"),
     ...online.results.map((u) => ["U", u.name, u.country, u.avatar, clean(u.status ?? "", 40), u.room ? 1 : 0, u.playing ? Math.max(0, t - u.playing) : 0].join("	")),
     ...waiting.map((r) => ["R", r.host, r.avatar, r.players, r.size, clean(r.game ?? "", 60), clean(r.name ?? "", 40), r.locked ? 1 : 0].join("	")),
-    ...playing.map((r) => ["G", clean(r.game ?? "", 60), Math.max(0, t - r.started), clean(r.tags ?? "", 120)].join("	"))];
+    ...playing.map((r) => ["G", clean(r.game ?? "", 60), Math.max(0, t - r.started), clean(r.tags ?? "", 120)].join("	")),
+    ...said.results.map((m) => ["C", m.id, m.tag, m.avatar, m.text].join("	"))];
   launchCache = { at: Date.now(), lines };
   return lines;
 }
