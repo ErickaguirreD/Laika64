@@ -65,6 +65,15 @@
 //   /v1/say?g=&t=&text=                       a message to it
 //   /v1/room?op=create&g=&t=&name=&pass=&game=&crc1=&crc2=&max= | op=join&code=&pass=&g=&t=   WebSocket: see Room below
 //
+// LAIKA Launch (the dashboard) linked to a player's account - its own token, kept in `devices`, works as the player's:
+//   /v1/linkcode?dev=                         OK code wait seconds (a six-digit code for LAIKA 64, ten minutes; `wait`
+//                                             the dashboard's secret to collect its token)
+//   /v1/linkwait?code=&wait=                  OK wait (not confirmed yet) | OK linked name token avatar country | ERR expired
+//   /v1/linkok?g=&t=&code=                    LAIKA 64 confirms a code (its own token only): OK dev
+//   /v1/linkself?g=&t=&dev=                   the dashboard on the same console, with LAIKA 64's token: OK token avatar country
+//   /v1/devices?g=&t=                         the dashboards linked: id name created seen
+//   /v1/unlink?g=&t=&id= | &self=1            one removed (LAIKA 64), or the dashboard asking unlinks itself
+//
 // What is kept: gamertag, country, avatar, the token's hash, last time seen, friends, minutes per
 // game. No addresses: a registration only leaves a salted hash of its address for an hour, to
 // limit how many one place can make.
@@ -154,14 +163,122 @@ async function sha256(text) {
 // The player a request is from (its id), or null: the gamertag and its token; BANNED a player suspended (admin.js).
 const BANNED = -1;
 async function user(db, q) {
+  const w = await who(db, q);
+  return w ? w.id : null;
+}
+// The same with what signed: { id, device } (device: the linked LAIKA Launch's row, 0 for LAIKA 64's own token).
+async function who(db, q) {
   const tag = q.get("g") ?? "", token = q.get("t") ?? "";
   if (!tag || !token) return null;
   let row = await db.prepare("SELECT id, token, banned FROM users WHERE lower = ?").bind(tag.toLowerCase()).first();
   // A console still on the gamertag it had before a rename (one renamed here for its name: it still says the old one).
   if (!row) row = await db.prepare("SELECT u.id, u.token, u.banned FROM held_names h JOIN users u ON u.id = h.owner WHERE h.lower = ? AND h.until >= ?")
     .bind(tag.toLowerCase(), now()).first();
-  if (!row || row.token !== (await sha256(token))) return null;
-  return row.banned > now() ? BANNED : row.id;
+  if (!row) return null;
+  const hash = await sha256(token);
+  let device = 0;
+  if (row.token !== hash) {
+    // a LAIKA Launch linked to this player (its last use kept, at most once an hour)
+    const d = await db.prepare("SELECT id, seen FROM devices WHERE user = ? AND token = ?").bind(row.id, hash).first();
+    if (!d) return null;
+    device = d.id;
+    if (now() - d.seen > 3600) await db.prepare("UPDATE devices SET seen = ? WHERE id = ?").bind(now(), d.id).run();
+  }
+  return { id: row.banned > now() ? BANNED : row.id, device };
+}
+
+// ---- LAIKA Launch linked to an account ----
+const LINK_S = 600;            // a code's life
+const LINK_CODES_PER_HOUR = 10;  // codes asked from one place
+const LINK_FAILS_PER_HOUR = 8;   // wrong codes typed by one player
+const DEVICES_MAX = 8;
+
+function secret(n) {
+  return [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function deviceName(s) {
+  return clean(s ?? "", 32) || "LAIKA Launch";
+}
+// A token for a new LAIKA Launch of the player `me` (its hash kept; the oldest dropped past DEVICES_MAX).
+async function deviceAdd(db, me, dev) {
+  const token = secret(16), t = now();
+  await db.prepare("INSERT INTO devices (user, token, name, created, seen) VALUES (?, ?, ?, ?, ?)").bind(me, await sha256(token), deviceName(dev), t, t).run();
+  await db.prepare("DELETE FROM devices WHERE user = ?1 AND id NOT IN (SELECT id FROM devices WHERE user = ?1 ORDER BY id DESC LIMIT ?2)").bind(me, DEVICES_MAX).run();
+  return token;
+}
+
+async function linkOpen(cmd, q, request, env) {
+  const db = env.DB, t = now();
+  if (cmd === "linkcode") {
+    const place = await sha256((env.SALT ?? "laika") + "link" + (request.headers.get("cf-connecting-ip") ?? ""));
+    await db.prepare("DELETE FROM link_codes WHERE created < ?").bind(t - LINK_S).run();
+    const made = await db.prepare("SELECT COUNT(*) AS n FROM link_codes WHERE place = ?").bind(place).first();
+    if (made.n >= LINK_CODES_PER_HOUR) return ["ERR busy"];
+    const wait = secret(16);
+    for (let i = 0; i < 5; i++) {
+      const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
+      try {
+        await db.prepare("INSERT INTO link_codes (code, wait, dev, created, place) VALUES (?, ?, ?, ?, ?)")
+          .bind(code, await sha256(wait), deviceName(q.get("dev")), t, place).run();
+        return ["OK\t" + code + "\t" + wait + "\t" + LINK_S];
+      } catch (e) {
+        // (that code taken: another)
+      }
+    }
+    return ["ERR busy"];
+  }
+  // linkwait: the code's state for the dashboard that asked it (its secret)
+  const code = q.get("code") ?? "", wait = q.get("wait") ?? "";
+  const row = await db.prepare("SELECT wait, created, user, token FROM link_codes WHERE code = ?").bind(code).first();
+  if (!row || t - row.created > LINK_S || row.wait !== (await sha256(wait))) return ["ERR expired"];
+  if (!row.user) return ["OK\twait"];
+  const u = await db.prepare("SELECT name, avatar, country FROM users WHERE id = ?").bind(row.user).first();
+  await db.prepare("DELETE FROM link_codes WHERE code = ?").bind(code).run();   // collected once
+  if (!u) return ["ERR expired"];
+  return ["OK\tlinked\t" + [u.name, row.token, u.avatar, u.country].join("\t")];
+}
+
+async function linkSigned(cmd, q, db, w) {
+  const t = now(), me = w.id;
+  switch (cmd) {
+    case "linkok": {
+      if (w.device) return ["ERR auth"];   // only LAIKA 64 itself links
+      await db.prepare("DELETE FROM link_fails WHERE at < ?").bind(t - 3600).run();
+      const fails = await db.prepare("SELECT COUNT(*) AS n FROM link_fails WHERE user = ?").bind(me).first();
+      if (fails.n >= LINK_FAILS_PER_HOUR) return ["ERR busy"];
+      const code = (q.get("code") ?? "").replace(/\D/g, "");
+      const row = await db.prepare("SELECT dev, created, user FROM link_codes WHERE code = ?").bind(code).first();
+      if (!row || t - row.created > LINK_S || row.user) {
+        await db.prepare("INSERT INTO link_fails (user, at) VALUES (?, ?)").bind(me, t).run();
+        return ["ERR code"];
+      }
+      const token = await deviceAdd(db, me, row.dev);
+      // (kept plain until the dashboard collects it with its secret - at most ten minutes)
+      await db.prepare("UPDATE link_codes SET user = ?, token = ? WHERE code = ? AND user = 0").bind(me, token, code).run();
+      return ["OK\t" + row.dev];
+    }
+    case "linkself": {
+      if (w.device) return ["ERR auth"];
+      const token = await deviceAdd(db, me, q.get("dev"));
+      const u = await db.prepare("SELECT avatar, country FROM users WHERE id = ?").bind(me).first();
+      return ["OK\t" + [token, u.avatar, u.country].join("\t")];
+    }
+    case "devices": {
+      const { results } = await db.prepare("SELECT id, name, created, seen FROM devices WHERE user = ? ORDER BY seen DESC").bind(me).all();
+      return ["OK", ...results.map((d) => [d.id, d.name, t - d.created, t - d.seen, d.id === w.device ? 1 : 0].join("\t"))];
+    }
+    case "unlink": {
+      if (q.get("self") === "1") {
+        if (!w.device) return ["ERR auth"];
+        await db.prepare("DELETE FROM devices WHERE id = ?").bind(w.device).run();
+        return ["OK"];
+      }
+      if (w.device) return ["ERR auth"];   // a dashboard removes only itself
+      await db.prepare("DELETE FROM devices WHERE id = ? AND user = ?").bind(parseInt(q.get("id") ?? "0", 10) || 0, me).run();
+      return ["OK"];
+    }
+  }
+  return null;
 }
 
 async function rows(db, me, where, args, order, offset) {
@@ -223,9 +340,12 @@ async function profiles(cmd, q, request, env) {
   }
   if (cmd === "register") return register(db, q, request, env);
   if (cmd === "whereami") return ["OK\t" + country(request.cf?.country)];
-  const me = await user(db, q);
-  if (me === null) return ["ERR auth"];
-  if (me === BANNED) return ["ERR banned"];
+  if (cmd === "linkcode" || cmd === "linkwait") return linkOpen(cmd, q, request, env);
+  const w = await who(db, q);
+  if (w === null) return ["ERR auth"];
+  if (w.id === BANNED) return ["ERR banned"];
+  const me = w.id;
+  if (cmd === "linkok" || cmd === "linkself" || cmd === "devices" || cmd === "unlink") return linkSigned(cmd, q, db, w);
   const t = now();
   switch (cmd) {
     case "ping": {
@@ -244,10 +364,10 @@ async function profiles(cmd, q, request, env) {
       if (!was || dayOf(was.seen) !== dayOf(t)) await db.prepare("INSERT OR IGNORE INTO daily (day, user) VALUES (?, ?)").bind(dayOf(t), me).run();
       const moved = !was || t - was.seen >= ONLINE_S || was.status !== status || was.room !== (q.get("room") === "1" ? 1 : 0);
       // playing: since when it plays what its status says (kept while the status stays; 0 when it plays nothing).
-      await db.prepare("UPDATE users SET playbank = MIN(?, playbank + CASE WHEN status <> '' OR ? <> '' THEN MAX(0, MIN(? - seen, ?)) ELSE 0 END), " +
+      await db.prepare("UPDATE users SET playbank = MIN(?, playbank + CASE WHEN (status <> '' AND status <> ?) OR ? <> '' THEN MAX(0, MIN(? - seen, ?)) ELSE 0 END), " +
         "playing = CASE WHEN ? = '' THEN 0 WHEN status = ? AND playing > 0 THEN playing ELSE ? END, " +
         "seen = ?, status = ?, ms = ?, conn = ?, room = ?, country = CASE WHEN ? <> '--' THEN ? ELSE country END WHERE id = ?")
-        .bind(PLAY_BANK_S, status, t, PLAY_STEP_S, status, status, t, t, status, ms, conn, q.get("room") === "1" ? 1 : 0, cc, cc, me).run();
+        .bind(PLAY_BANK_S, LAUNCH_STATUS, status, t, PLAY_STEP_S, status, status, t, t, status, ms, conn, q.get("room") === "1" ? 1 : 0, cc, cc, me).run();
       if (moved) await lobbyBump(env);
       const since = Math.max(0, parseInt(q.get("since") ?? "0", 10) || 0);
       const [friends, asked, msgs] = await db.batch([
@@ -590,6 +710,23 @@ async function latestRelease() {
 const LAUNCH_KEEP_MS = 30000;
 let launchCache = { at: 0, lines: null };
 
+// A LAIKA Launch linked to an account (its device token, sent with the list every two minutes): the player online,
+// "LAIKA Launch" as what it is doing. Written at most every 100 s, the lobby told only when it comes online or changes;
+// LAIKA 64 itself, on (it pinged lately with another status), is left as it is. The time there is never play time
+// (the ping's playbank skips LAUNCH_STATUS).
+const LAUNCH_STATUS = "LAIKA Launch";
+async function launchPresence(q, env) {
+  const db = env.DB, t = now();
+  const w = await who(db, q);
+  if (!w || w.id === BANNED) return;
+  const was = await db.prepare("SELECT seen, status FROM users WHERE id = ?").bind(w.id).first();
+  if (!was) return;
+  if (was.status !== LAUNCH_STATUS && t - was.seen < 150) return;   // (LAIKA 64 on, somewhere: its own word stands)
+  if (was.status === LAUNCH_STATUS && t - was.seen < 100) return;
+  await db.prepare("UPDATE users SET seen = ?, status = ?, room = 0, playing = 0 WHERE id = ?").bind(t, LAUNCH_STATUS, w.id).run();
+  if (t - was.seen >= ONLINE_S || was.status !== LAUNCH_STATUS) await lobbyBump(env);
+}
+
 async function launchList(env) {
   if (launchCache.lines && Date.now() - launchCache.at < LAUNCH_KEEP_MS) return launchCache.lines;
   const db = env.DB, t = now();
@@ -626,6 +763,7 @@ export default {
     if (m[1] === "lobbyws") return lobbySocket(request, url, env);
     if (m[1] === "launch") {
       try {
+        if (url.searchParams.get("t")) await launchPresence(url.searchParams, env);
         return reply(await launchList(env));
       } catch (e) {
         console.log("launch failed: " + e);

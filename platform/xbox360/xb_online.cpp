@@ -451,6 +451,131 @@ int OnlineConvs(std::vector<OnlineConvRow> *out)
     return 1;
 }
 
+int OnlineLinkLaunch(const char *code, char *dev, size_t size)
+{
+    std::string q, first;
+    if (!OnlineRegistered()) { set_error(s_error, "auth"); return 0; }
+    add(&q, "g", s_me.tag);
+    add(&q, "t", s_me.token);
+    add(&q, "code", code);
+    if (!request("linkok", q, NULL, &first, s_error)) return 0;
+    copy(dev, size, first.c_str());
+    return 1;
+}
+
+// ---- LAIKA Launch on this console ----
+static int launch_file(const char *dir, const char *name)
+{
+    char p[MAX_PATH];
+    DWORD a;
+    _snprintf(p, sizeof(p) - 1, "%s\\%s", dir, name);
+    p[sizeof(p) - 1] = 0;
+    a = GetFileAttributesA(p);
+    return a != 0xFFFFFFFF && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static void launch_scan(const char *dir, int depth, std::vector<OnlineLaunchCopy> *out)
+{
+    char pattern[MAX_PATH], sub[MAX_PATH];
+    WIN32_FIND_DATA fd;
+    HANDLE h;
+    if (launch_file(dir, "default.xex") && launch_file(dir, "launch.ini") && out->size() < 8)
+    {
+        OnlineLaunchCopy c;
+        char file[MAX_PATH], line[160];
+        FILE *f;
+        memset(&c, 0, sizeof(c));
+        copy(c.where, sizeof(c.where), dir);
+        _snprintf(file, sizeof(file) - 1, "%s\\data\\account.txt", dir);
+        file[sizeof(file) - 1] = 0;
+        if ((f = fopen(file, "r")) != NULL)
+        {
+            while (fgets(line, sizeof(line), f))
+            {
+                line[strcspn(line, "\r\n")] = 0;
+                if (!strncmp(line, "name=", 5)) copy(c.linked, sizeof(c.linked), line + 5);
+            }
+            fclose(f);
+        }
+        out->push_back(c);
+    }
+    if (!depth) return;
+    _snprintf(pattern, sizeof(pattern) - 1, "%s\\*", dir);
+    pattern[sizeof(pattern) - 1] = 0;
+    h = FindFirstFile(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do
+    {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.' || !_stricmp(fd.cFileName, "Content") ||
+            !_stricmp(fd.cFileName, "roms") || !_stricmp(fd.cFileName, "cache") || !_stricmp(fd.cFileName, "data"))
+            continue;
+        _snprintf(sub, sizeof(sub) - 1, "%s\\%s", dir, fd.cFileName);
+        sub[sizeof(sub) - 1] = 0;
+        launch_scan(sub, depth - 1, out);
+    } while (FindNextFile(h, &fd));
+    FindClose(h);
+}
+
+void OnlineFindLaunch(std::vector<OnlineLaunchCopy> *out)
+{
+    static const char *const drives[] = { "Hdd1:", "Usb0:", "Usb1:", "Usb2:" };
+    int i;
+    out->clear();
+    for (i = 0; i < 4; i++) launch_scan(drives[i], 2, out);
+}
+
+int OnlineLinkLaunchHere(const char *where)
+{
+    std::string q, first;
+    char file[MAX_PATH];
+    FILE *f;
+    if (!OnlineRegistered()) { set_error(s_error, "auth"); return 0; }
+    add(&q, "g", s_me.tag);
+    add(&q, "t", s_me.token);
+    add(&q, "dev", "LAIKA Launch");
+    if (!request("linkself", q, NULL, &first, s_error)) return 0;
+    if (field(first, 0).empty()) { set_error(s_error, "answer"); return 0; }
+    _snprintf(file, sizeof(file) - 1, "%s\\data", where);
+    file[sizeof(file) - 1] = 0;
+    CreateDirectoryA(file, NULL);
+    _snprintf(file, sizeof(file) - 1, "%s\\data\\account.txt", where);
+    file[sizeof(file) - 1] = 0;
+    if ((f = fopen(file, "w")) == NULL) { set_error(s_error, "write"); return 0; }
+    fprintf(f, "name=%s\ntoken=%s\navatar=%s\ncountry=%s\n", s_me.tag, field(first, 0).c_str(), field(first, 1).c_str(), field(first, 2).c_str());
+    fclose(f);
+    _snprintf(file, sizeof(file) - 1, "%s\\data\\link_pending.txt", where);
+    file[sizeof(file) - 1] = 0;
+    DeleteFileA(file);   // (a code it was still waiting for: not needed now)
+    H64_INFO("[online] LAIKA Launch in %s linked to %s", where, s_me.tag);
+    return 1;
+}
+
+int OnlineDevices(std::vector<OnlineDevice> *out)
+{
+    std::vector<std::string> rows;
+    size_t k;
+    out->clear();
+    if (!request_me("devices", std::string(), &rows)) return 0;
+    for (k = 0; k < rows.size(); k++)
+    {
+        OnlineDevice d;
+        memset(&d, 0, sizeof(d));
+        d.id = atoi(field(rows[k], 0).c_str());
+        copy(d.name, sizeof(d.name), field(rows[k], 1).c_str());
+        d.linkedDays = atoi(field(rows[k], 2).c_str()) / 86400;
+        d.seenDays = atoi(field(rows[k], 3).c_str()) / 86400;
+        if (d.id) out->push_back(d);
+    }
+    return 1;
+}
+
+int OnlineUnlink(int id)
+{
+    std::string q;
+    add(&q, "id", id);
+    return request_me("unlink", q, NULL);
+}
+
 int OnlineAnswer(const char *name, int yes)
 {
     std::string q;

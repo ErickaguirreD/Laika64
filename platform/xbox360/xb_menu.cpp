@@ -42,6 +42,7 @@
 #include "xb_update.h"
 #include "xb_hirespack.h"
 #include "xb_preview.h"
+#include "xb_launch_promo.h"
 
 #define PREVIEW_DELAY 1.0f   // seconds the list's selection rests before its video plays
 
@@ -14528,6 +14529,8 @@ static const char *online_error_text_of(const char *e)
     if (!strcmp(e, "kicked")) return Tr(T_ONLINE_KICKED);
     if (!strcmp(e, "lan")) return Tr(T_ROOM_LAN_TITLE);
     if (!strcmp(e, "banned")) return Tr(T_ONLINE_BANNED);
+    if (!strcmp(e, "code")) return Tr(T_LINK_BAD);
+    if (!strcmp(e, "busy")) return Tr(T_LINK_BUSY);
     return Tr(T_ONLINE_NO_SERVER);
 }
 
@@ -19157,6 +19160,97 @@ static int soc_job_done(int k)
     return 1;
 }
 
+// LAIKA Launch linked to this account (Profile > LAIKA Launch): the LAIKA Launch found on this console first (A: linked
+// to this profile at once, no code), then "Link with a code" - its six digits typed, then confirmed - and each LAIKA
+// Launch linked (A: remove it).
+static void online_launch_link(IDirect3DDevice9 *dev)
+{
+    int sel = 0;
+    for (;;)
+    {
+        std::vector<OnlineDevice> devs;
+        std::vector<OnlineLaunchCopy> here;
+        std::vector<std::string> rows;
+        const char *labels[17];
+        int n, k, h;
+        online_busy(dev, Tr(T_LINK_LAUNCH), T_ONLINE_CONNECTING);
+        if (!OnlineDevices(&devs)) { online_message(dev, Tr(T_LINK_LAUNCH), online_error_text()); return; }
+        OnlineFindLaunch(&here);
+        h = (int)here.size();
+        for (k = 0; k < h; k++)
+        {
+            char t[160];
+            if (!_stricmp(here[k].linked, OnlineMe()->tag)) _snprintf(t, sizeof(t) - 1, Tr(T_LINK_HERE_SAME), here[k].where);
+            else if (here[k].linked[0]) _snprintf(t, sizeof(t) - 1, Tr(T_LINK_HERE_OTHER), here[k].where, here[k].linked);
+            else _snprintf(t, sizeof(t) - 1, Tr(T_LINK_HERE), here[k].where);
+            t[sizeof(t) - 1] = 0;
+            rows.push_back(t);
+        }
+        rows.push_back(Tr(T_LINK_NEW));
+        for (k = 0; k < (int)devs.size() && k < 8; k++)
+        {
+            char t[96];
+            if (devs[k].seenDays <= 0) _snprintf(t, sizeof(t) - 1, Tr(T_LINK_USED_TODAY), devs[k].name);
+            else _snprintf(t, sizeof(t) - 1, Tr(T_LINK_USED_DAYS), devs[k].name, devs[k].seenDays);
+            t[sizeof(t) - 1] = 0;
+            rows.push_back(t);
+        }
+        n = (int)rows.size();
+        for (k = 0; k < n; k++) labels[k] = rows[k].c_str();
+        if (sel >= n) sel = n - 1;
+        sel = ChoiceScreen(dev, Tr(T_LINK_LAUNCH), Tr(T_LINK_TEXT), labels, n, sel, Tr(T_FOOT_ONLINE), 1);
+        if (sel < 0) return;
+        if (sel < h)
+        {
+            // a LAIKA Launch of this console: linked to this profile now (it shows it the next time it starts)
+            char ask[200];
+            const char *yesNo[2];
+            _snprintf(ask, sizeof(ask) - 1, Tr(T_LINK_HERE_ASK), here[sel].where, OnlineMe()->tag);
+            ask[sizeof(ask) - 1] = 0;
+            yesNo[0] = Tr(T_LINK_YES);
+            yesNo[1] = Tr(T_SOC_CANCEL);
+            if (ChoiceScreen(dev, Tr(T_LINK_LAUNCH), ask, yesNo, 2, 0, Tr(T_FOOT_ONLINE), 1) != 0) continue;
+            online_busy(dev, Tr(T_LINK_LAUNCH), T_ONLINE_CONNECTING);
+            if (!OnlineLinkLaunchHere(here[sel].where)) { online_message(dev, Tr(T_LINK_LAUNCH), online_error_text()); continue; }
+            _snprintf(ask, sizeof(ask) - 1, Tr(T_LINK_HERE_DONE), here[sel].where);
+            ask[sizeof(ask) - 1] = 0;
+            online_message(dev, Tr(T_LINK_LAUNCH), ask);
+            continue;
+        }
+        sel -= h;
+        if (sel == 0)
+        {
+            // the code LAIKA Launch shows, then a yes
+            char code[8] = "", ask[160], name[36];
+            const char *yesNo[2];
+            if (!online_keyboard(dev, Tr(T_LINK_NEW), Tr(T_LINK_HINT), code, 6, 6, KBD_DIGITS)) continue;
+            _snprintf(ask, sizeof(ask) - 1, Tr(T_LINK_ASK), OnlineMe()->tag);
+            ask[sizeof(ask) - 1] = 0;
+            yesNo[0] = Tr(T_LINK_YES);
+            yesNo[1] = Tr(T_SOC_CANCEL);
+            if (ChoiceScreen(dev, Tr(T_LINK_LAUNCH), ask, yesNo, 2, 0, Tr(T_FOOT_ONLINE), 1) != 0) continue;
+            online_busy(dev, Tr(T_LINK_LAUNCH), T_ONLINE_CONNECTING);
+            if (!OnlineLinkLaunch(code, name, sizeof(name))) { online_message(dev, Tr(T_LINK_LAUNCH), online_error_text()); continue; }
+            _snprintf(ask, sizeof(ask) - 1, Tr(T_LINK_DONE), name);
+            ask[sizeof(ask) - 1] = 0;
+            online_message(dev, Tr(T_LINK_LAUNCH), ask);
+        }
+        else
+        {
+            char ask[160];
+            const char *yesNo[2];
+            _snprintf(ask, sizeof(ask) - 1, Tr(T_LINK_REMOVE_ASK), devs[sel - 1].name);
+            ask[sizeof(ask) - 1] = 0;
+            yesNo[0] = Tr(T_LINK_REMOVE);
+            yesNo[1] = Tr(T_SOC_CANCEL);
+            if (ChoiceScreen(dev, Tr(T_LINK_LAUNCH), ask, yesNo, 2, 1, Tr(T_FOOT_ONLINE), 1) != 0) continue;
+            online_busy(dev, Tr(T_LINK_LAUNCH), T_ONLINE_CONNECTING);
+            if (!OnlineUnlink(devs[sel - 1].id)) online_message(dev, Tr(T_LINK_LAUNCH), online_error_text());
+        }
+        sel += h;
+    }
+}
+
 // My profile: on the left the player - the avatar big, the gamertag, the flag and country, online - and what can be
 // changed (the gamertag, the avatar: A) and how to ask for an avatar of one's own; on the right the statistics (the time
 // played, the games, the place in the ranking) and each game's time with a bar.
@@ -19185,8 +19279,8 @@ static void online_myprofile(IDirect3DDevice9 *dev, int *tabMove)
             *tabMove = (down & (XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_RIGHT)) ? 1 : -1;
             return;
         }
-        if (down & XINPUT_GAMEPAD_DPAD_DOWN) { sel = (sel + 1) % 3; xb_audio_ui_sound(XB_SFX_MOVE); }
-        if (down & XINPUT_GAMEPAD_DPAD_UP) { sel = (sel + 2) % 3; xb_audio_ui_sound(XB_SFX_MOVE); }
+        if (down & XINPUT_GAMEPAD_DPAD_DOWN) { sel = (sel + 1) % 4; xb_audio_ui_sound(XB_SFX_MOVE); }
+        if (down & XINPUT_GAMEPAD_DPAD_UP) { sel = (sel + 3) % 4; xb_audio_ui_sound(XB_SFX_MOVE); }
         {
             // LT / RT: the games' list up and down.
             const int pressed = exp_triggers(&trig);
@@ -19196,7 +19290,8 @@ static void online_myprofile(IDirect3DDevice9 *dev, int *tabMove)
         if (down & XINPUT_GAMEPAD_A)
         {
             xb_audio_ui_sound(XB_SFX_SELECT);
-            if (sel == 2) online_custom_avatar(dev);   // an avatar of one's own: how to ask for it
+            if (sel == 3) online_launch_link(dev);     // LAIKA Launch linked to the account
+            else if (sel == 2) online_custom_avatar(dev);   // an avatar of one's own: how to ask for it
             else if (sel == 0)
             {
                 // The gamertag.
@@ -19249,27 +19344,28 @@ static void online_myprofile(IDirect3DDevice9 *dev, int *tabMove)
                 const float pw = UiTextWidth(UI_BOLD, 13, Tr(T_PREMIUM_AVATAR)) + 26;
                 premium_tag(cx - pw * 0.5f, cy + 139, 13);
             }
-            for (k = 0; k < 3; k++)
+            for (k = 0; k < 4; k++)
             {
-                // What can be changed, then an avatar of one's own (its price beside it).
-                static const int label[3] = { T_ONLINE_CHANGE_TAG, T_ONLINE_CHANGE_AVATAR, T_ONLINE_CUSTOM_AVATAR };
-                static const int icon[3] = { UI_ICON_SLIDERS, UI_ICON_PERSON, UI_ICON_PALETTE };
-                const D3DCOLOR icol[3] = { D3DCOLOR_ARGB(255, 90, 200, 255), D3DCOLOR_ARGB(255, 180, 140, 255), D3DCOLOR_ARGB(255, 255, 205, 70) };
-                const float by = y + 316 + k * 62;
+                // What can be changed, an avatar of one's own (its price beside it), then LAIKA Launch linked.
+                static const int label[4] = { T_ONLINE_CHANGE_TAG, T_ONLINE_CHANGE_AVATAR, T_ONLINE_CUSTOM_AVATAR, T_LINK_LAUNCH };
+                static const int icon[4] = { UI_ICON_SLIDERS, UI_ICON_PERSON, UI_ICON_PALETTE, UI_ICON_PLAY };
+                const D3DCOLOR icol[4] = { D3DCOLOR_ARGB(255, 90, 200, 255), D3DCOLOR_ARGB(255, 180, 140, 255), D3DCOLOR_ARGB(255, 255, 205, 70),
+                                           D3DCOLOR_ARGB(255, 110, 150, 255) };
+                const float by = y + 300 + k * 52;
                 const int s1 = k == sel;
                 if (s1)
                 {
-                    UiRoundRect(lx + 16, by, leftW - 32, 52, 14, D3DCOLOR_ARGB(230, 70, 52, 130), D3DCOLOR_ARGB(230, 62, 46, 116));
-                    UiRoundRing(lx + 16, by, leftW - 32, 52, 14, 2.0f, D3DCOLOR_ARGB(255, 190, 170, 255));
+                    UiRoundRect(lx + 16, by, leftW - 32, 46, 14, D3DCOLOR_ARGB(230, 70, 52, 130), D3DCOLOR_ARGB(230, 62, 46, 116));
+                    UiRoundRing(lx + 16, by, leftW - 32, 46, 14, 2.0f, D3DCOLOR_ARGB(255, 190, 170, 255));
                 }
-                else UiRoundRing(lx + 16, by, leftW - 32, 52, 14, 1.0f, D3DCOLOR_ARGB(34, 255, 255, 255));
-                menu_icon(icon[k], lx + 48, by + 26, icol[k]);
-                UiText(s1 ? UI_BOLD : UI_REGULAR, 19, lx + 76, by + 26, s1 ? UI_COL_TEXT : UI_COL_TEXT2, Tr(label[k]), UI_LEFT);
+                else UiRoundRing(lx + 16, by, leftW - 32, 46, 14, 1.0f, D3DCOLOR_ARGB(34, 255, 255, 255));
+                menu_icon(icon[k], lx + 48, by + 23, icol[k]);
+                UiText(s1 ? UI_BOLD : UI_REGULAR, 19, lx + 76, by + 23, s1 ? UI_COL_TEXT : UI_COL_TEXT2, Tr(label[k]), UI_LEFT);
                 if (k == 2)
                 {
                     const D3DCOLOR gold = D3DCOLOR_ARGB(255, 255, 205, 70);
-                    UiRoundRect(lx + leftW - 104, by + 13, 72, 26, 13, UiAlpha(gold, 0.9f), UiAlpha(gold, 0.9f));
-                    UiText(UI_BOLD, 14, lx + leftW - 68, by + 26, D3DCOLOR_ARGB(255, 30, 24, 10), "10 USD", UI_CENTER);
+                    UiRoundRect(lx + leftW - 104, by + 10, 72, 26, 13, UiAlpha(gold, 0.9f), UiAlpha(gold, 0.9f));
+                    UiText(UI_BOLD, 14, lx + leftW - 68, by + 23, D3DCOLOR_ARGB(255, 30, 24, 10), "10 USD", UI_CENTER);
                 }
             }
         }
@@ -27800,31 +27896,44 @@ static void offer_card(const char *version, DWORD age)
     UiFooter(x + 20, y + h - 24, Tr(T_FOOT_UPDATE));
 }
 
+// LAIKA Launch's screenshots in the news' card (xb_launch_promo.h, tools/gen_launch_promo.py): made while it shows.
+static IDirect3DTexture9 *s_promoTex[PROMO_SHOTS];
+
+static void promo_load(IDirect3DDevice9 *dev)
+{
+    int k;
+    for (k = 0; k < PROMO_SHOTS; k++)
+    {
+        int w = 0, h = 0;
+        unsigned char *px = UiDecodeImage(s_promoShots[k], (long)s_promoShotSize[k], 1280, 720, &w, &h);
+        s_promoTex[k] = px ? UiImageCreate(dev, px, w, h) : NULL;
+        free(px);
+    }
+}
+
+static void promo_free(IDirect3DDevice9 *dev)
+{
+    int k;
+    for (k = 0; k < PROMO_SHOTS; k++)
+        if (s_promoTex[k]) { UiImageRelease(dev, s_promoTex[k]); s_promoTex[k] = NULL; }
+}
+
 // What is new in this version, in two columns: on the left "What's new!", the version large, the line under it and Laika
-// lying there wagging her tail (sitting up and lying down again now and then); on the right the novelties
-// (NEWS_H1..NEWS_COUNT with their lines) and the fix (NEWS_NOTE_H) in tiles, each its icon and colour; under them A
-// and the time left before it closes by itself. Her pictures loaded while it shows (news_laika).
+// lying there wagging her tail (sitting up and lying down again now and then); on the right LAIKA Launch: its name and
+// line, a screenshot large and three small (s_promoTex), what it does in three lines and the QR code of its page; under
+// them A and the time left before it closes by itself. The pictures loaded while it shows (NewsLaika).
 static void news_card(DWORD age)
 {
-    static const int icon[NEWS_COUNT] = { UI_ICON_PLAY, UI_ICON_FRIENDS, UI_ICON_CHAT, UI_ICON_SCANLINES, UI_ICON_CONTROLS };
-    static const D3DCOLOR col[NEWS_COUNT + 1] = { D3DCOLOR_ARGB(255, 240, 200, 70), D3DCOLOR_ARGB(255, 255, 150, 70), D3DCOLOR_ARGB(255, 90, 200, 255),
-                                                  D3DCOLOR_ARGB(255, 80, 200, 140), D3DCOLOR_ARGB(255, 180, 140, 255), D3DCOLOR_ARGB(255, 80, 210, 120) };
-    static char body[NEWS_COUNT + 1][600];
     static int made;
     static Laika lk;
     static float turnAt;
-    const float w = 980, h = 540, hw = 300, tw = 310, th = 144, gap = 12;
+    const float w = 980, h = 540, hw = 300;
     char t[96], fit[200];
     float x, y, a, ux, uy, bx;
     int k;
     if (age >= NEWS_CARD_MS) return;
     if (!made)
     {
-        char both[600];
-        for (k = 0; k < NEWS_COUNT; k++) UiTextWrap(UI_REGULAR, 14, tw - 36, 4, Tr(T_NEWS_1 + k), body[k], sizeof(body[k]));
-        _snprintf(both, sizeof(both) - 1, "%s %s", Tr(T_NEWS_NOTE), Tr(T_NEWS_NOTE2));
-        both[sizeof(both) - 1] = 0;
-        UiTextWrap(UI_REGULAR, 14, tw - 36, 4, both, body[NEWS_COUNT], sizeof(body[NEWS_COUNT]));
         laika_rest(&lk, (UI_WIDTH - w) * 0.5f + hw * 0.5f, (UI_HEIGHT - h) * 0.5f + h - 34, 0.6f, 0);
         turnAt = UiTime() + 4.0f;
         made = 1;
@@ -27844,25 +27953,37 @@ static void news_card(DWORD age)
         turnAt = UiTime() + 6.0f;
     }
     laika_draw(&lk, UiTime());
-    // the tiles: the novelties, then the fix
-    for (k = 0; k <= NEWS_COUNT; k++)
+    // LAIKA Launch: its name and line, the screenshots, what it does, the QR code of its page
     {
-        const D3DCOLOR c = col[k];
-        const char *title = Tr(k < NEWS_COUNT ? T_NEWS_H1 + k : T_NEWS_NOTE_H);
-        ux = x + hw + 24 + (k % 2) * (tw + gap);
-        uy = y + 24 + (k / 2) * (th + gap);
-        UiRoundRect(ux, uy, tw, th, 14, (c & 0x00FFFFFF) | 0x22000000, (c & 0x00FFFFFF) | 0x22000000);
-        UiRoundRing(ux, uy, tw, th, 14, 1.5f, (c & 0x00FFFFFF) | (k < NEWS_COUNT ? 0x66000000 : 0xFF000000));
-        UiCircle(ux + 32, uy + 32, 18, c);
-        if (k < NEWS_COUNT) menu_icon(icon[k], ux + 32, uy + 32, D3DCOLOR_ARGB(255, 255, 255, 255));
-        else
+        const float rx = x + hw + 24, rw = w - hw - 48, sy = y + 100, bw = 400, bh = 225, tw2 = 124, th2 = 70;
+        const float ly = sy + bh + 24, mod = 3, qs = (PROMO_QR + 4) * mod, qx = rx + rw - qs, qy = ly - 14;
+        const D3DCOLOR blue = D3DCOLOR_ARGB(255, 90, 200, 255);
+        int r, c2;
+        UiTextFit(UI_BOLD, 26, rw, Tr(T_PROMO_TITLE), fit, sizeof(fit));
+        UiText(UI_BOLD, 26, rx, y + 46, UI_COL_TEXT, fit, UI_LEFT);
+        UiTextFit(UI_REGULAR, 15, rw, Tr(T_PROMO_SUB), fit, sizeof(fit));
+        UiText(UI_REGULAR, 15, rx, y + 76, UI_COL_TEXT2, fit, UI_LEFT);
+        UiShadow(rx, sy + 6, bw, bh, 10, 18, D3DCOLOR_ARGB(140, 0, 0, 0));
+        if (s_promoTex[0]) UiImage(s_promoTex[0], rx, sy, bw, bh, 8, D3DCOLOR_ARGB(255, 255, 255, 255));
+        UiRoundRing(rx, sy, bw, bh, 8, 1.5f, D3DCOLOR_ARGB(120, 255, 255, 255));
+        for (k = 1; k < PROMO_SHOTS; k++)
         {
-            const float mark[6] = { ux + 23, uy + 32, ux + 29, uy + 39, ux + 41, uy + 25 };
-            UiPolyline(mark, 3, 3.5f, 1.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+            const float ty = sy + (k - 1) * (th2 + 7);
+            if (s_promoTex[k]) UiImage(s_promoTex[k], rx + bw + 12, ty, tw2, th2, 5, D3DCOLOR_ARGB(255, 255, 255, 255));
+            UiRoundRing(rx + bw + 12, ty, tw2, th2, 5, 1.0f, D3DCOLOR_ARGB(90, 255, 255, 255));
         }
-        UiTextFit(UI_BOLD, 18, tw - 76, title, fit, sizeof(fit));
-        UiText(UI_BOLD, 18, ux + 62, uy + 32, UI_COL_TEXT, fit, UI_LEFT);
-        UiText(UI_REGULAR, 14, ux + 18, uy + 70, UI_COL_TEXT2, body[k], UI_LEFT);
+        for (k = 0; k < 3; k++)
+        {
+            UiCircle(rx + 8, ly + k * 26, 4, blue);
+            UiTextFit(UI_REGULAR, 15, qx - rx - 40, Tr(T_PROMO_1 + k), fit, sizeof(fit));
+            UiText(UI_REGULAR, 15, rx + 22, ly + k * 26, UI_COL_TEXT, fit, UI_LEFT);
+        }
+        UiRect(qx, qy, qs, qs, D3DCOLOR_ARGB(255, 255, 255, 255));
+        for (r = 0; r < PROMO_QR; r++)
+            for (c2 = 0; s_promoQr[r][c2]; c2++)
+                if (s_promoQr[r][c2] == '1') UiRect(qx + (c2 + 2) * mod, qy + (r + 2) * mod, mod, mod, D3DCOLOR_ARGB(255, 0, 0, 0));
+        UiTextFit(UI_REGULAR, 12, qs + 30, Tr(T_PROMO_SCAN), fit, sizeof(fit));
+        UiText(UI_REGULAR, 12, qx + qs * 0.5f, qy + qs + 12, UI_COL_TEXT3, fit, UI_CENTER);
     }
     // A, and the time left
     ux = x + hw + 24;
@@ -27891,8 +28012,8 @@ struct NewsLaika
     ~NewsLaika() { set(0); }
     void set(int want)
     {
-        if (want && !on) laika_load(dev);
-        else if (!want && on) laika_free(dev);
+        if (want && !on) { laika_load(dev); promo_load(dev); }
+        else if (!want && on) { laika_free(dev); promo_free(dev); }
         on = want;
     }
 };
@@ -30284,6 +30405,42 @@ static void home_news(float a, Laika *nlk)
         UiTextFit(UI_REGULAR, 14, w - 140, Tr(T_NEWS_1 + k), fit, sizeof(fit));
         UiText(UI_REGULAR, 14, x + 98, cy + 36, UI_COL_TEXT2, fit, UI_LEFT);
     }
+    {
+        // LAIKA Launch (under the fix, where the novelties were): its name and line, a screenshot large and three small,
+        // what it does and the QR code of its page (s_promoTex, made while it shows)
+        const D3DCOLOR blue = D3DCOLOR_ARGB(255, 90, 200, 255);
+        const float ly = y + 352, lh = 276, sx = x + 44, sy = ly + 70, bw = 320, bh = 180, tw2 = 100, th2 = 56;
+        const float rx = sx + bw + 12 + tw2 + 16, mod = 3, qs = (PROMO_QR + 4) * mod, qy = ly + 156;
+        char fit[200];
+        int r, c2;
+        UiRoundRect(x + 24, ly, w - 48, lh, 14, (blue & 0x00FFFFFF) | 0x1C000000, (blue & 0x00FFFFFF) | 0x1C000000);
+        UiRoundRing(x + 24, ly, w - 48, lh, 14, 1.5f, (blue & 0x00FFFFFF) | 0x88000000);
+        UiTextFit(UI_BOLD, 20, w - 88, Tr(T_PROMO_TITLE), fit, sizeof(fit));
+        UiText(UI_BOLD, 20, sx, ly + 24, UI_COL_TEXT, fit, UI_LEFT);
+        UiTextFit(UI_REGULAR, 14, w - 88, Tr(T_PROMO_SUB), fit, sizeof(fit));
+        UiText(UI_REGULAR, 14, sx, ly + 48, UI_COL_TEXT2, fit, UI_LEFT);
+        if (s_promoTex[0]) UiImage(s_promoTex[0], sx, sy, bw, bh, 8, D3DCOLOR_ARGB(255, 255, 255, 255));
+        UiRoundRing(sx, sy, bw, bh, 8, 1.5f, D3DCOLOR_ARGB(120, 255, 255, 255));
+        for (k = 1; k < PROMO_SHOTS; k++)
+        {
+            const float ty = sy + (k - 1) * (th2 + 6);
+            if (s_promoTex[k]) UiImage(s_promoTex[k], sx + bw + 12, ty, tw2, th2, 5, D3DCOLOR_ARGB(255, 255, 255, 255));
+            UiRoundRing(sx + bw + 12, ty, tw2, th2, 5, 1.0f, D3DCOLOR_ARGB(90, 255, 255, 255));
+        }
+        for (k = 0; k < 3; k++)
+        {
+            UiCircle(rx + 4, sy + 12 + k * 24, 4, blue);
+            UiTextFit(UI_REGULAR, 14, x + w - 40 - rx - 16, Tr(T_PROMO_1 + k), fit, sizeof(fit));
+            UiText(UI_REGULAR, 14, rx + 16, sy + 12 + k * 24, UI_COL_TEXT, fit, UI_LEFT);
+        }
+        UiRect(rx, qy, qs, qs, D3DCOLOR_ARGB(255, 255, 255, 255));
+        for (r = 0; r < PROMO_QR; r++)
+            for (c2 = 0; s_promoQr[r][c2]; c2++)
+                if (s_promoQr[r][c2] == '1') UiRect(rx + (c2 + 2) * mod, qy + (r + 2) * mod, mod, mod, D3DCOLOR_ARGB(255, 0, 0, 0));
+        UiTextFit(UI_REGULAR, 13, x + w - 40 - rx - qs - 14, Tr(T_PROMO_SCAN), fit, sizeof(fit));
+        UiText(UI_REGULAR, 13, rx + qs + 14, qy + qs * 0.5f - 10, UI_COL_TEXT3, fit, UI_LEFT);
+        UiText(UI_BOLD, 13, rx + qs + 14, qy + qs * 0.5f + 10, blue, "github.com", UI_LEFT);
+    }
     UiRect(x + 24, y + h - 50, w - 48, 1, UI_COL_LINE);
     UiFooter(x + 34, y + h - 25, Tr(T_FOOT_NEWS_PLAY));
     // Laika by her heart (LAIKA DONACION.gif as drawn: its own size, its frames round and round), and what she says
@@ -30609,6 +30766,7 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
         newsLk.ground = 640;
         newsLk.scale = 0.95f;
         newsLk.still = LAIKA_SITTING;   // (home_news draws LAIKA DONACION.gif itself)
+        promo_load(dev);                // (LAIKA Launch's screenshots in it, freed once it has gone)
         xb_audio_ui_sound(XB_SFX_NOTIFY);
     }
     for (;;)
@@ -31317,6 +31475,7 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
             const float in = ease_out((UiTime() - newsAt) / 0.35f);
             home_news(news ? in : 1.0f - ease_out((UiTime() - newsGone) / 0.25f), &newsLk);
         }
+        else if (s_promoTex[0]) promo_free(dev);
         UiEnd();
         UiPresent(dev);
     }

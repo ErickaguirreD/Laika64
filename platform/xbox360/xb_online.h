@@ -101,6 +101,18 @@ struct OnlineStats
 };
 int OnlineStatsOf(const char *name, OnlineStats *out);
 
+// LAIKA Launch (the dashboard) linked to this account: a code it shows confirmed here (*dev: its name; OnlineError
+// "code" a wrong or old code, "busy" too many tries), the ones linked (days since each was used) and one removed.
+struct OnlineDevice { int id, linkedDays, seenDays; char name[36]; };
+int OnlineLinkLaunch(const char *code, char *dev, size_t size);
+int OnlineDevices(std::vector<OnlineDevice> *out);
+int OnlineUnlink(int id);
+// LAIKA Launch on this console: each folder with it (its launch.ini), the account it is linked to ("" none); linked to
+// this profile at once (the server's linkself: its own token written into its data\account.txt).
+struct OnlineLaunchCopy { char where[64], linked[24]; };
+void OnlineFindLaunch(std::vector<OnlineLaunchCopy> *out);
+int OnlineLinkLaunchHere(const char *where);
+
 struct OnlineNews { std::string date, title, text; };
 int OnlineNewsGet(const char *lang, std::vector<OnlineNews> *out);
 // The most played games online (/v1/top): period 'w' this week, 'm' the last four weeks, 'a' all time. Each: its place,
