@@ -3,4 +3,8 @@
      so Aurora took both for the same title. -->
 <xex>
   <titleid id="0x4C4B3634"/>
+  <!-- XEX_PRIVILEGE_INSECURE_SOCKETS (bit 6): connections to servers that are not Xbox Live. Without it a Slim
+       that started straight into LAIKA (no Aurora, whose Nova plugin lets every title through) timed out on
+       every TCP connection while its DNS still answered: "no internet" until Aurora had run once. -->
+  <privilege id="6"/>
 </xex>
