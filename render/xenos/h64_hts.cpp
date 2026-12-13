@@ -70,6 +70,7 @@ struct H64Hts
     std::map<u64, HtsReady *> ready;
     std::list<u64> readyOrder;     // least recently taken first
     u64 readyBytes;
+    u64 cacheMax;                  // HTS_CACHE_BYTES, less once memory ran low (h64_hts_shrink)
     std::map<u64, int> failed;     // records that cannot be read: not asked for again
     std::map<u32, u64> lastByTexture;   // a colour-indexed texture's texel checksum -> the key last taken for it
 };
@@ -106,6 +107,7 @@ H64Hts *h64_hts_open(const char *path)
     h->thread[0] = h->thread[1] = h->wake = NULL;
     h->quit = 0;
     h->readyBytes = 0;
+    h->cacheMax = HTS_CACHE_BYTES;
     u8 hdr[16], *buf;
     u64 indexPos, bytes, n, i;
     u32 count;
@@ -177,6 +179,30 @@ void h64_hts_close(H64Hts *h)
 }
 
 u32 h64_hts_count(const H64Hts *h) { return h ? (u32)h->index.size() : 0; }
+
+#define HTS_MIN_BYTES (8u * 1024 * 1024)
+
+int h64_hts_shrink(H64Hts *h)
+{
+    if (h->cacheMax <= HTS_MIN_BYTES) return 0;
+    h->cacheMax = h->cacheMax / 2 < HTS_MIN_BYTES ? HTS_MIN_BYTES : h->cacheMax / 2;
+    EnterCriticalSection(&h->findLock);
+    while (h->cacheBytes > h->cacheMax && !h->lru.empty())
+    {
+        std::map<u64, HtsCached>::iterator old = h->cache.find(h->lru.front());
+        if (old != h->cache.end()) { h->cacheBytes -= old->second.rec.size(); h->cache.erase(old); }
+        h->lru.pop_front();
+    }
+    LeaveCriticalSection(&h->findLock);
+    return 1;
+}
+
+void h64_hts_mem(H64Hts *h, u32 *cacheKB, u32 *readyKB)
+{
+    // Read without the locks (64-bit loads are whole on this CPU): a log line, not worth waiting for a disk read.
+    *cacheKB = (u32)(h->cacheBytes / 1024);
+    *readyKB = (u32)(h->readyBytes / 1024);
+}
 
 u64 h64_hts_sample_checksum(const H64Hts *h)
 {
@@ -372,9 +398,9 @@ static int hts_read_record(H64Hts *h, u64 checksum, std::vector<u8> &out)
         out.resize(23 + (size_t)dataSize);
         memcpy(&out[0], hd, 23);
         if (!read_at(h->f, it->second.offset + 23, &out[23], dataSize)) HTS_FAIL("[hts] %016llX: cannot read %u bytes of data", (unsigned long long)checksum, dataSize);
-        if (out.size() <= HTS_CACHE_BYTES)
+        if (out.size() <= h->cacheMax)
         {
-            while (h->cacheBytes + out.size() > HTS_CACHE_BYTES && !h->lru.empty())
+            while (h->cacheBytes + out.size() > h->cacheMax && !h->lru.empty())
             {
                 std::map<u64, HtsCached>::iterator old = h->cache.find(h->lru.front());
                 if (old != h->cache.end()) { h->cacheBytes -= old->second.rec.size(); h->cache.erase(old); }

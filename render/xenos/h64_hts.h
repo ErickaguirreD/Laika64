@@ -18,6 +18,12 @@ struct H64Hts;
 H64Hts *h64_hts_open(const char *path);
 void h64_hts_close(H64Hts *h);
 u32 h64_hts_count(const H64Hts *h);
+// Memory held: the record cache and the unpacked textures waiting to be taken (KB).
+void h64_hts_mem(H64Hts *h, u32 *cacheKB, u32 *readyKB);
+// Memory ran low: the record cache halved (8 MB at least), what is over dropped. The
+// unpacked textures stay (fewer of them made stages flicker between the pack's pictures
+// and the N64's while they came back). Returns 0 when it was already at its least.
+int h64_hts_shrink(H64Hts *h);
 
 // Rice checksum of a texture (width x height texels of N64 size `size`, 0 4-bit
 // .. 3 32-bit) at `src` in RDRAM (N64 byte order), `rowBytes` between rows.

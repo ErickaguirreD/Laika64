@@ -59,6 +59,18 @@ static u32 edram_tiles(u32 w, u32 h) { return ((w + 79) / 80) * ((h + 15) / 16);
 #define ARENA_CHUNK (1024u * 1024u)
 #define ARENA_CHUNKS (ARENA_BYTES / ARENA_CHUNK)
 #define MAX_POOL_BYTES (24u * 1024u * 1024u)
+// Free physical memory under LOW_MEMORY_BYTES (checked once a present), at most every
+// LOW_MEMORY_PRESENTS: the texture cache stops growing (its budget: what it holds, less
+// an eighth), the pool is released and the HD pack's record cache halved (an hour of
+// Smash Remix's 480p pack ran the console out of memory: textures failed, a quick save
+// hung). Under CRITICAL_MEMORY_BYTES the texture cache is emptied at once. The budget
+// comes back once memory is free again. Emptying the cache at every present while memory
+// stayed low made both consoles of an online game slow down.
+#define LOW_MEMORY_BYTES (40u * 1024u * 1024u)
+#define CRITICAL_MEMORY_BYTES (20u * 1024u * 1024u)
+#define LOW_MEMORY_PRESENTS 600
+#define LOW_MEMORY_STEP (8u * 1024u * 1024u)
+#define MIN_TEXTURE_BUDGET (8u * 1024u * 1024u)
 #define BATCH_VERTICES 3000
 
 // The colour as floats (0..1, clamped by the vertex shader): a D3DCOLOR took
@@ -196,7 +208,11 @@ struct Xenos
     u32 arenaUse[ARENA_CHUNKS];             // the present in which a texture of each chunk was last used
     DWORD presentFence[8];                  // a fence after each of the last 8 presents (presentCount & 7)
     std::vector<IDirect3DTexture9 *> arenaHeaders[ARENA_CHUNKS];
-    u32 poolBytes;
+    u32 poolBytes, poolCount;
+    u32 texBudget;      // the cache's budget cut for low memory (0: none)
+    u32 memCheckAt;     // presentCount at the last free-memory check
+    u32 memTrimAt;      // ... and at the last time memory was low
+    u32 memTrims;       // times memory ran low (see LOW_MEMORY_BYTES)
     u32 retires;        // times the texture cache was emptied (it unbinds both texture units)
     u64 combineRaw;
 
@@ -616,6 +632,7 @@ static void retire_all_textures(Xenos *x)
         {
             x->pool[tex_pool_key(e->w, e->h, e->dxt)].push_back(e->tex);
             x->poolBytes += tex_bytes(e->w, e->h, e->dxt);
+            x->poolCount++;
         }
         else
             e->tex->Release();
@@ -634,6 +651,51 @@ static void retire_all_textures(Xenos *x)
     }
     x->tmemGen++;   // the memos point at released textures
     x->retires++;
+}
+
+// The pool's textures back to the system (they are not bound: retire_all_textures put them there).
+static void release_pool(Xenos *x)
+{
+    std::map<u32, std::vector<IDirect3DTexture9 *> >::iterator pit;
+    size_t k;
+    for (pit = x->pool.begin(); pit != x->pool.end(); ++pit)
+        for (k = 0; k < pit->second.size(); k++) pit->second[k]->Release();
+    x->pool.clear();
+    x->poolBytes = x->poolCount = 0;
+}
+
+// Once a present: free physical memory low -> texture budget cut, pool released, HD record
+// cache halved; critical -> texture cache emptied too; plenty again -> the budget is back
+// (see LOW_MEMORY_BYTES). Returns the texture cache's budget now.
+static u32 texture_budget(Xenos *x)
+{
+    u32 limit = x->hts && x->hiTex ? HTS_TEXTURE_BYTES : MAX_TEXTURE_BYTES;
+    if (x->memCheckAt != x->presentCount)
+    {
+        MEMORYSTATUS ms;
+        x->memCheckAt = x->presentCount;
+        GlobalMemoryStatus(&ms);
+        if (ms.dwAvailPhys < LOW_MEMORY_BYTES && (!x->memTrims || x->presentCount - x->memTrimAt >= LOW_MEMORY_PRESENTS))
+        {
+            int critical = ms.dwAvailPhys < CRITICAL_MEMORY_BYTES, shrunk = x->hts && h64_hts_shrink(x->hts);
+            u32 pool = x->poolBytes, cut = x->textureBytes - x->textureBytes / 8;
+            // Already cut: cut again only while memory keeps going down (each cut empties the cache once).
+            if (!x->texBudget || ms.dwAvailPhys < LOW_MEMORY_BYTES - LOW_MEMORY_STEP)
+            {
+                if (x->texBudget && x->texBudget < cut) cut = x->texBudget - x->texBudget / 8;
+                x->texBudget = cut < MIN_TEXTURE_BUDGET ? MIN_TEXTURE_BUDGET : cut;
+            }
+            release_pool(x);
+            if (critical) retire_all_textures(x);
+            H64_WARN("[mem] low: %u KB free; texture budget %u KB, pool %u KB released%s%s", (u32)(ms.dwAvailPhys / 1024), x->texBudget / 1024,
+                     pool / 1024, shrunk ? ", HD record cache halved" : "", critical ? ", texture cache emptied" : "");
+            x->memTrimAt = x->presentCount;
+            x->memTrims++;
+        }
+        else if (x->texBudget && ms.dwAvailPhys > 2 * LOW_MEMORY_BYTES + limit)
+            x->texBudget = 0;
+    }
+    return x->texBudget && x->texBudget < limit ? x->texBudget : limit;
 }
 
 static u64 fnv64(u64 h, const u8 *p, u32 n)
@@ -1285,7 +1347,7 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
         dxt = h64_hts_take_dxt(x->hts, hrKey, &dxtBlocks, &dxtSize);
         if (dxt && dxtSize < tex_bytes(uw, uh, dxt)) dxt = 0;
     }
-    if (x->textures.size() >= MAX_TEXTURES || x->textureBytes + tex_bytes(uw, uh, dxt) > (x->hts && x->hiTex ? HTS_TEXTURE_BYTES : MAX_TEXTURE_BYTES))
+    if (x->textures.size() >= MAX_TEXTURES || x->textureBytes + tex_bytes(uw, uh, dxt) > texture_budget(x))
     {
         retire_all_textures(x);
         x->stats.retires++;
@@ -1310,6 +1372,7 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
             e.tex = pit->second.back();
             pit->second.pop_back();
             x->poolBytes -= tex_bytes(uw, uh, dxt);
+            x->poolCount--;
         }
         else
         {
@@ -1426,6 +1489,7 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
             e.tex = pit->second.back();
             pit->second.pop_back();
             x->poolBytes -= uw * uh * 4;
+            x->poolCount--;
         }
         else
         {
@@ -4303,7 +4367,8 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     x->htsHits = x->htsMisses = x->htsLookups = x->htsLogged = x->htsDetail = x->htsDeferredCount = 0;
     x->htsBudgetFrame = 0xFFFFFFFFu;
     x->htsBudget = 0;
-    x->poolBytes = 0;
+    x->poolBytes = x->poolCount = 0;
+    x->texBudget = x->memCheckAt = x->memTrimAt = x->memTrims = 0;
     x->retires = 0;
     x->presentCount = 0;
     x->tallW = x->tallH = 0;
@@ -4777,4 +4842,22 @@ void h64_xenos_stats(H64Renderer *r, H64XenosStats *out, int reset)
     Xenos *x = X(r);
     *out = x->stats;
     if (reset) memset(&x->stats, 0, sizeof(x->stats));
+    out->texBytes = x->textureBytes;
+    out->texCount = (u32)x->textures.size();
+    out->poolBytes = x->poolBytes;
+    out->poolCount = x->poolCount;
+    out->texBudget = x->texBudget;
+    out->memTrims = x->memTrims;
+    out->shaders = (u32)x->shaders.size();
+    out->htsCacheKB = out->htsReadyKB = 0;
+    if (x->hts) h64_hts_mem(x->hts, &out->htsCacheKB, &out->htsReadyKB);
+}
+
+void h64_xenos_trim_memory(H64Renderer *r)
+{
+    Xenos *x = X(r);
+    H64_INFO("[mem] trim: texture cache %u KB, pool %u KB released", x->textureBytes / 1024, x->poolBytes / 1024);
+    retire_all_textures(x);
+    release_pool(x);
+    if (x->hts) h64_hts_shrink(x->hts);
 }

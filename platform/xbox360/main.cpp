@@ -3496,6 +3496,19 @@ static int SaveStateNow(H64System *sys, int slot, int autosave)
     int ok;
     if (!autosave && slot == s_reservedSlot) { OsdT(T_SLOT_RESERVED, slot); return 1; }
     if (!h64_state_quiet(sys)) return 0;
+    {
+        // A state (RDRAM and more, ~10 MB while it is built) and its picture need memory:
+        // the texture cache gives some back when little is free.
+        MEMORYSTATUS ms;
+        GlobalMemoryStatus(&ms);
+        if (ms.dwAvailPhys < 64u * 1024 * 1024 && sys->renderer)
+        {
+            H64_WARN("[mem] saving a state with %u KB free", (u32)(ms.dwAvailPhys / 1024));
+            h64_hle_async_wait(sys);
+            WorkWaitAll(NULL);
+            h64_xenos_trim_memory(sys->renderer);
+        }
+    }
     h64_state_save(sys, &st);
     StatePath(slot, path, sizeof(path));
     f = fopen(path, "wb");
@@ -5364,7 +5377,9 @@ static int RunGameBody(IDirect3DDevice9 *dev, Config *c, const char *romPath)
             {
                 MEMORYSTATUS ms;
                 GlobalMemoryStatus(&ms);
-                H64_INFO("[mem] free %u KB of %u KB", (u32)(ms.dwAvailPhys / 1024), (u32)(ms.dwTotalPhys / 1024));
+                H64_INFO("[mem] free %u KB of %u KB | textures %u (%u KB, budget cut %u KB, %u low) pool %u (%u KB) shaders %u | hd cache %u KB ready %u KB",
+                         (u32)(ms.dwAvailPhys / 1024), (u32)(ms.dwTotalPhys / 1024), xs.texCount, xs.texBytes / 1024, xs.texBudget / 1024,
+                         xs.memTrims, xs.poolCount, xs.poolBytes / 1024, xs.shaders, xs.htsCacheKB, xs.htsReadyKB);
             }
             H64_INFO("[state] pc=%08X frames=%u rsp tasks=%u (hle %u) irq SP %u SI %u AI %u VI %u PI %u DP %u mi intr=%02X mask=%02X origin=%06X",
                      (u32)sys->cpu.pc, sys->vi.frames, sys->rsp.tasks, sys->rsp.hleTasks, sys->miRaised[0],

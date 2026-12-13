@@ -78,6 +78,10 @@ struct H64XenosStats
     u32 arenaTextures, arenaEvictions;    // textures placed in the arena; arena chunks reused
     u32 htsDxt;                           // pack replacements uploaded as DXT blocks (no A8R8G8B8)
     u32 retires;          // texture cache emptied (full)
+    // Memory now (not reset): the texture cache (bytes, textures), its pool of free textures,
+    // its budget cut for low memory (0: none), times memory ran low, shaders compiled, and the
+    // HD pack's record cache and unpacked textures (KB).
+    u32 texBytes, texCount, poolBytes, poolCount, texBudget, memTrims, shaders, htsCacheKB, htsReadyKB;
 };
 // Presents with these VI registers (a copy taken at the VI, for the graphics worker).
 void h64_xenos_present_vi(H64Renderer *r, const u32 *viRegs);
@@ -112,6 +116,8 @@ struct H64XenosOptions
 };
 void h64_xenos_set_options(H64Renderer *r, const H64XenosOptions *o);
 void h64_xenos_stats(H64Renderer *r, H64XenosStats *out, int reset);
+// Empties the texture cache and releases its pool (waits for the GPU; the device's thread only).
+void h64_xenos_trim_memory(H64Renderer *r);
 // The internal resolution the games are drawn at (rtW x rtH).
 void h64_xenos_internal_size(H64Renderer *r, u32 *w, u32 *h);
 
