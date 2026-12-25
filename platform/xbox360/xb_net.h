@@ -38,6 +38,8 @@ int NetHostConnectMs(void);
 // Returns the HTTP status (200, 404...), or 0 when the server could not be
 // reached (no DNS answer, no connection, TLS failure, time-out).
 int NetGet(const char *host, const char *path, int follow, u8 **body, u32 *len, u32 maxLen, char *location, int locSize);
+// NetGet (redirects followed) sending `headers` too: whole lines, each ending in "\r\n".
+int NetGetHeaders(const char *host, const char *path, const char *headers, u8 **body, u32 *len, u32 maxLen);
 
 // How far a download is (NetGetEx), read from another thread: the body's bytes
 // so far and its Content-Length (0 while unknown, or chunked).
@@ -49,6 +51,8 @@ int NetGetEx(const char *host, const char *path, int follow, u8 **body, u32 *len
 // (Content-Length): for files too big to hold in memory. `cancel` set (any
 // thread) stops it. Returns the HTTP status, or 0 (also when stopped or cut).
 int NetDownload(const char *host, const char *path, FILE *file, u32 *len, NetProgress *progress, volatile long *cancel);
+// The same for the bytes from..to only (a Range: 206 when the server sends that part), written where `file` is.
+int NetDownloadRange(const char *host, const char *path, FILE *file, u32 from, u32 to, u32 *len, NetProgress *progress, volatile long *cancel);
 
 // A host name or a dotted address as an IPv4 address in network order (in_addr's s_addr): 1 when found.
 // For the plain sockets of the online play (xb_online.cpp); blocks like the rest (DNS).

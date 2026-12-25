@@ -57,9 +57,15 @@ struct OnlineUser
     int inRoom;         // in a room's lobby (Play online's players)
     int ms, conn;       // its time to the server and back (0: not known); its connection (ONLINE_CONN_*)
     int playSecs;       // playing what `status` says for this long, seconds (0: not known - an older server)
+    int plat;           // what `status` is played on: 0 LAIKA 64, 1 Xbox 360 (LAIKA Launch's plugin told it); the lobby's only
+    char art[16];       // the box art key of what `status` is (xb_art.cpp's; "" unknown: an older LAIKA or server); the lobby's only
+    char fav[48];       // the ranking's table (12-24, its first 15): the most played game, the games played together summed
+    int games, rivals;  // over the rivals, how many rivals, when it signed up (unix seconds; 0 not known - an older server)
+    unsigned created;
 };
 enum { ONLINE_CONN_NONE = 0, ONLINE_CONN_CABLE, ONLINE_CONN_WIFI, ONLINE_CONN_OLD };   // OLD: a LAIKA before 2.1 (tells neither)
-enum { ONLINE_LIST_USERS = 0, ONLINE_LIST_FRIENDS, ONLINE_LIST_RANK, ONLINE_LIST_WEEK };   // WEEK: this week's ranking online
+enum { ONLINE_LIST_USERS = 0, ONLINE_LIST_FRIENDS, ONLINE_LIST_RANK, ONLINE_LIST_WEEK, ONLINE_LIST_RANK_ON };   // WEEK: this week's ranking
+                                                                                                       // online; RANK_ON: those online now
 int OnlineList(int kind, int offset, std::vector<OnlineUser> *out);   // 50 at a time from `offset` (friends: all)
 // add: asks for a friendship (*how "sent", or "accepted" when the other had asked too), else ends one.
 int OnlineFriend(const char *name, int add, char *how = NULL, size_t howSize = 0);
@@ -122,7 +128,8 @@ struct OnlineTopGame { int place, minutes, players, last, mine; std::string code
 int OnlineTopGames(char period, std::vector<OnlineTopGame> *out);
 
 // ---- The thread's ----
-void OnlineSetStatus(const char *game);   // the game being played ("": in the menus), told at the next ping
+void OnlineSetStatus(const char *game, const char *art = "");   // the game being played ("": in the menus) and its box art
+                                                               // key, told at the next ping
 int OnlineMyMs(void);                     // this console's time to the server and back, ms (0: not measured yet)
 // The players online read by the thread every few seconds while watched (the pause menu's page, which
 // must not wait for the server): OnlineWatchedUsers gives the last list read - 1, 0 none read yet, -1 none
@@ -245,7 +252,10 @@ int OnlineRoomPoll(void);
 int OnlineRoomHd(int has);   // whether this console has the game's online HD pack, told to the room
 const OnlineLobby *OnlineRoomLobby(void);
 int OnlineRoomSay(const char *text);
-int OnlineRoomStart(void);   // the host only, with two players at least (a countdown, then the game)
+// The host only, with two players at least: a countdown of `seconds` (3-10, the room's own 3 when 0; LAIKA 64's VS
+// asks for VS_SECONDS), then the game. OnlineRoomCancel: the host calls it off while it counts ("count 0" to all).
+int OnlineRoomStart(int seconds = 0);
+int OnlineRoomCancel(void);
 int OnlineRoomKick(int place);   // the host only, before the game: that player out of the room (it may come back)
 int OnlineRoomNewPlayer(char *tag, size_t size);   // 1 once after a player came into the room, its gamertag in `tag` (the lobby's alert)
 void OnlineRoomClose(void);

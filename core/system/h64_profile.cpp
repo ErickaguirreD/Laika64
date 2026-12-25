@@ -298,6 +298,13 @@ static const GameExtra s_extras[] = {
     // (not H64_GP_NO_COPY_BACK: it leaves out what is drawn while the colour
     // image is the depth image's, as this game's boards are).
     { "NPN", H64_GX_RDRAM_BOOT | H64_GX_NO_LOAD_COPY },
+    // Killer Instinct Gold (GitHub issue #18): loads its arenas' backgrounds (strips of 240 x 8) into memory it drew
+    // frames in before; those images were still taken as the GPU's, copied back over the backgrounds at every load -
+    // the Helipad's city as lines of light, the jungle's sky grey or black - 1221 copies a second (the CPU at 99 %,
+    // 55 VI/s even paused). Loading a state, which forgets the GPU's images, set it right. Its loads never read a picture
+    // the GPU drew: no copy back for them (as Pokemon Puzzle League's; the CPU-over-GPU check of Halo 64 does not reach
+    // the graphics worker's snapshots).
+    { "NKI", H64_GX_NO_LOAD_COPY },
 };
 
 // Homebrew built with libdragon keeps its generic game code ("NED"): told apart by the start of the header's name.
@@ -415,6 +422,130 @@ int h64_game_frame_reserve(const char *gameCode)
     for (i = 0; i < sizeof(s_frameReserve) / sizeof(s_frameReserve[0]); i++)
         if (!memcmp(gameCode, s_frameReserve[i], 3)) return 1;
     return 0;
+}
+
+// Games with a 16:9 option of their own (LaunchBox's N64 widescreen list),
+// only those that keep it in their save: one that forgets it each start
+// (Donkey Kong 64, The World Is Not Enough) stays with the player's choice,
+// and letterbox modes (Turok 2/3, South Park...) are not anamorphic.
+static const char *const s_wsOwnCode[] = {
+    "NGE",   // GoldenEye 007: pause, 4th watch screen, Ratio 16:9, Screen Full
+    "NPD",   // Perfect Dark: Options > Video, Ratio 16:9, Screen Full
+    "NB7",   // Banjo-Tooie: Settings, Wide-Screen Mode on
+    "NJF",   // Jet Force Gemini: Options, the <--> icon
+};
+
+// The same by CRC (header 0x10/0x14, Project64.rdb): games whose code the
+// table above cannot be sure of, and ROM hacks patched to 16:9.
+struct WsCrc { u32 crc1, crc2; };
+static const WsCrc s_wsOwnCrc[] = {
+    { 0xFA8C4571, 0xBBE7F9C0 }, { 0xDED0DD9A, 0xE78225A7 },   // Mickey's Speedway USA (U), (E): Options, Wide-Screen [16:9]
+    { 0x94EDA5B8, 0x8673E903 }, { 0xD89E0E55, 0xB17AA99A },   // Starshot (U), (E): pause > Video Settings, 16/9 Ratio
+    { 0x6C287C1D, 0x509D5897 },   // Super Mario 64 (U) (Widescreen Patch)
+    { 0x8E3C1049, 0xBD8DB4B6 },   // Super Mario 64 (Widescreen Hack by gamemasterplc) (U)
+    { 0x85A772F1, 0xD5E7CDCA },   // Super Mario 64 60FPS V2 Widescreen (U)
+    { 0xC40C4337, 0x9CFD8808 },   // Super Mario 64 - Arguably Better Edition R3.1 (Widescreen)
+    { 0x53F8977C, 0x56468F88 }, { 0x8EDD2B56, 0xF86B3A6A },   // Another Mario Adventure v1.7, v1.10 (Widescreen)
+    { 0x8A7C1B38, 0xA127C514 }, { 0xE28731A3, 0x46891D21 }, { 0xE2873C43, 0x0CCDB9AC },   // Super Show 64 v1.0-1.2 (Widescreen)
+};
+
+// Mario Kart 64 (U): the perspective's aspect at 0x80150148 (float, high
+// half), TASVideos' "16:9 Anamorphic Widescreen" code: 4:3 (1.33, 1/3/4
+// players) to 1.75, the 2-player views (2.67) to 3.5. Written only over the
+// 4:3 value (and back only over the 16:9 one), so another use of that word is left alone.
+#define MK64U_CRC1 0x3E5055B6u
+#define MK64U_CRC2 0x2E92DA52u
+#define MK64U_ASPECT 0x150148u
+
+// Super Smash Bros. (U): Smash Remix's Widescreen.asm (Danny_SsB's) on the
+// original, in its matches only: the camera's aspect stored at a match's
+// start (lw t4,0xC(t3) at 0x8010D8D0, read from a 4:3 table) set to 1.82
+// (lui t4,0x3FE9), and the 4:3 value stored over it later (swc1 f10,0x24(s1)
+// at 0x8010D9B4) left out. That code runs once, right after a match loads it
+// from the cartridge: patched in the ROM (as Smash Remix does: every load
+// brings it) and in RDRAM when it is there. Written over the original
+// instructions only (back over the patched ones); the recompiler told.
+#define SSBU_CRC1 0x916B8B5Bu
+#define SSBU_CRC2 0x780B85A4u
+struct WsWord { u32 addr, rom, orig, patched; };
+static const WsWord s_ssbWide[] = {
+    { 0x10D8D0, 0x890D0, 0x8D6C000C, 0x3C0C3FE9 },
+    { 0x10D9B4, 0x891B4, 0xE62A0024, 0x00000000 },
+};
+
+// Replaces the word at `p` (big-endian) when it is `from`: 1 if it was.
+static int ws_word(u8 *p, u32 from, u32 to)
+{
+    if (((u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]) != from) return 0;
+    p[0] = (u8)(to >> 24); p[1] = (u8)(to >> 16); p[2] = (u8)(to >> 8); p[3] = (u8)to;
+    return 1;
+}
+
+int h64_game_widescreen(const H64System *sys)
+{
+    u32 i;
+    if (sys->rom.crc1 == MK64U_CRC1 && sys->rom.crc2 == MK64U_CRC2) return H64_WS_CODE;
+    if (sys->rom.crc1 == SSBU_CRC1 && sys->rom.crc2 == SSBU_CRC2) return H64_WS_CODE;
+    for (i = 0; i < sizeof(s_wsOwnCode) / sizeof(s_wsOwnCode[0]); i++)
+        if (!memcmp(sys->rom.gameCode, s_wsOwnCode[i], 3)) return H64_WS_OWN;
+    // Smash Remix (any version, "SMASH REMIX" / "REMIX EXTRA" on Super Smash Bros.' code): its own Widescreen
+    // toggle (Widescreen.asm: the matches' camera wider, the menus kept at 4:3), saved with its settings.
+    if (!memcmp(sys->rom.gameCode, "NAL", 3) && strstr(sys->rom.name, "REMIX")) return H64_WS_OWN;
+    for (i = 0; i < sizeof(s_wsOwnCrc) / sizeof(s_wsOwnCrc[0]); i++)
+        if (sys->rom.crc1 == s_wsOwnCrc[i].crc1 && sys->rom.crc2 == s_wsOwnCrc[i].crc2) return H64_WS_OWN;
+    return H64_WS_NONE;
+}
+
+int h64_game_widescreen_hint(const H64System *sys)
+{
+    static const struct { const char *code; int hint; } byCode[] = {
+        { "NGE", H64_WSH_GOLDENEYE }, { "NPD", H64_WSH_PERFECT_DARK }, { "NB7", H64_WSH_BANJO_TOOIE }, { "NJF", H64_WSH_JET_FORCE }
+    };
+    const u32 c1 = sys->rom.crc1;
+    u32 i;
+    if (!h64_game_widescreen(sys)) return H64_WSH_NONE;
+    if (c1 == MK64U_CRC1) return H64_WSH_MK64;
+    if (c1 == SSBU_CRC1) return H64_WSH_SSB;
+    if (!memcmp(sys->rom.gameCode, "NAL", 3)) return H64_WSH_REMIX;
+    for (i = 0; i < sizeof(byCode) / sizeof(byCode[0]); i++)
+        if (!memcmp(sys->rom.gameCode, byCode[i].code, 3)) return byCode[i].hint;
+    if (c1 == 0xFA8C4571 || c1 == 0xDED0DD9A) return H64_WSH_MICKEY;
+    if (c1 == 0x94EDA5B8 || c1 == 0xD89E0E55) return H64_WSH_STARSHOT;
+    return H64_WSH_ROM;   // a ROM patched to 16:9
+}
+
+void h64_widescreen_frame(H64System *sys, int on)
+{
+    static u32 s_logged;
+    u8 *p;
+    u32 from, to, i;
+    if (sys->rom.crc1 == SSBU_CRC1 && sys->rom.crc2 == SSBU_CRC2)
+    {
+        for (i = 0; i < sizeof(s_ssbWide) / sizeof(s_ssbWide[0]); i++)
+        {
+            const WsWord *w = &s_ssbWide[i];
+            from = on ? w->orig : w->patched;
+            to = on ? w->patched : w->orig;
+            if (w->rom + 4 <= sys->rom.size && ws_word(sys->rom.data + w->rom, from, to) && !i)
+                H64_INFO("[ws] Super Smash Bros.: widescreen %s (ROM)", on ? "on" : "off");
+            if (ws_word(sys->rdram + w->addr, from, to))
+            {
+                h64_jit_notify_write(sys, w->addr, 4);
+                if (!i) H64_INFO("[ws] Super Smash Bros.: widescreen %s (RDRAM)", on ? "on" : "off");
+            }
+        }
+        return;
+    }
+    if (sys->rom.crc1 != MK64U_CRC1 || sys->rom.crc2 != MK64U_CRC2) return;
+    p = sys->rdram + MK64U_ASPECT;
+    from = (u32)p[0] << 8 | p[1];
+    if (on) to = from == 0x3FAA ? 0x3FDF : from == 0x402A ? 0x4060 : 0;
+    else to = from == 0x3FDF ? 0x3FAA : from == 0x4060 ? 0x402A : 0;
+    if (!to) return;
+    p[0] = (u8)(to >> 8);
+    p[1] = (u8)to;
+    if (s_logged != from) H64_INFO("[ws] Mario Kart 64: aspect %04X -> %04X", from, to);
+    s_logged = from;
 }
 
 u32 h64_game_cpi(const char *gameCode, u32 cpi)

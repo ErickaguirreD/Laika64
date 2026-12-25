@@ -6,6 +6,7 @@
 #include <string.h>
 #include <math.h>
 #include <ctype.h>
+#include <share.h>
 #include <algorithm>
 #include <map>
 #include <set>
@@ -45,6 +46,9 @@ static const HiresPackEntry s_packs[] = {
     // ... which the original Super Smash Bros. takes too (the same textures).
     { "SMASH BROTHERS", "https://archive.org/download/sru-5.0-hd/SRU-5.0-480p.zip", "", "Smash Remix Ultimate 480p", "Hxc Conker", NULL, 433284213u,
       "https://archive.org/download/sru-5.0-hd/5.0.jpg" },
+    // Majora's Mask HD by Neral (archive.org), Rice's PNGs.
+    { "ZELDA MAJORA'S MASK", "https://archive.org/download/zelda-majora-s-mask/ZELDA%20MAJORA%27S%20MASK.zip", "", "Majora's Mask HD", "Neral", NULL,
+      363737468u, "https://archive.org/services/img/zelda-majora-s-mask" },
     // Direct downloads (owner ""): the community's PNG packs (Rice's format) kept by Emulation King
     // (emulationking.com/nintendo/n64/texturepacks) and n64textures.com, each its URL and size.
     { "Banjo-Kazooie", "https://files.emulationking.com/n64/texturepacks/banjokazooie/Banjo_Kazooie_Macphisto.zip", "", "Mad Monster Mansion HD", "Macphisto", NULL, 47664197u, "https://emulationking.com/nintendo/n64/games/banjokazooie/texturepacks/macphisto/Banjo-Kazooie-macphisto-Texture-Pack-Coverpic_hu_bf6fd32d30cf1ef3.jpg" },
@@ -1856,6 +1860,87 @@ static void install_name(void)
     if (!s_jobQueued || HiresActiveRead(s_dest, want, sizeof(want)) == 0) HiresActiveWrite(s_dest, s_file);
 }
 
+// ---- archive.org's big files in parts ----
+// archive.org gives each connection ~200 KB/s: a big pack is fetched as HP_PARTS ranges at once, each written at its
+// place in the one file (opened again by each thread, shared), the progress their sum. A part that fails is asked
+// again twice; 1 when every part came whole.
+#define HP_PARTS 8
+struct HpPart
+{
+    const char *host, *path, *file;
+    u32 from, to;
+    NetProgress net;
+    volatile LONG *cancel;
+    volatile LONG ok;
+};
+
+static DWORD WINAPI part_thread(LPVOID arg)
+{
+    HpPart *p = (HpPart *)arg;
+    int tries;
+    for (tries = 0; tries < 3 && !p->ok && !*p->cancel; tries++)
+    {
+        FILE *f = _fsopen(p->file, "r+b", _SH_DENYNO);
+        u32 len = 0;
+        int st;
+        if (!f) break;
+        p->net.got = 0;
+        if (fseek(f, (long)p->from, SEEK_SET)) { fclose(f); break; }
+        st = NetDownloadRange(p->host, p->path, f, p->from, p->to, &len, &p->net, p->cancel);
+        if (fclose(f)) st = 0;
+        if (st == 206 && len == p->to - p->from + 1) InterlockedExchange(&p->ok, 1);
+        else H64_INFO("[hirespack] part %u-%u: HTTP %d, %u bytes (try %d)", p->from, p->to, st, len, tries + 1);
+    }
+    return 0;
+}
+
+static int download_parts(const char *host, const char *path, const char *archive, u32 size, NetProgress *net, volatile LONG *cancel)
+{
+    HpPart parts[HP_PARTS];
+    HANDLE th[HP_PARTS];
+    FILE *f;
+    int i, n = 0, ok = 1;
+    const u32 step = size / HP_PARTS;
+    // the file at its full size first (each part writes into it)
+    f = fopen(archive, "wb");
+    if (!f) return 0;
+    if (size && (fseek(f, (long)(size - 1), SEEK_SET) || fputc(0, f) == EOF)) { fclose(f); return 0; }
+    if (fclose(f)) return 0;
+    memset(parts, 0, sizeof(parts));
+    for (i = 0; i < HP_PARTS; i++)
+    {
+        parts[i].host = host;
+        parts[i].path = path;
+        parts[i].file = archive;
+        parts[i].from = i * step;
+        parts[i].to = i == HP_PARTS - 1 ? size - 1 : (i + 1) * step - 1;
+        parts[i].cancel = cancel;
+        th[i] = CreateThread(NULL, 64 * 1024, part_thread, &parts[i], CREATE_SUSPENDED, NULL);
+        if (!th[i]) break;
+        XSetThreadProcessor(th[i], 1 + (i % 3) * 2);
+        ResumeThread(th[i]);
+        n++;
+    }
+    for (;;)
+    {
+        long got = 0;
+        int running = 0;
+        for (i = 0; i < n; i++)
+        {
+            got += parts[i].ok ? (long)(parts[i].to - parts[i].from + 1) : parts[i].net.got;
+            if (WaitForSingleObject(th[i], 0) == WAIT_TIMEOUT) running = 1;
+        }
+        net->got = got;
+        if (!running) break;
+        Sleep(200);
+    }
+    for (i = 0; i < n; i++) CloseHandle(th[i]);
+    if (n < HP_PARTS) ok = 0;
+    for (i = 0; i < n; i++) if (!parts[i].ok) ok = 0;
+    H64_INFO("[hirespack] %s: %d parts at once - %s", path, n, ok ? "whole" : "not whole");
+    return ok;
+}
+
 // ---- The worker ----
 // Downloads pack e into `archive` (in `dest`): its URL found (GitHub's latest release, or the
 // catalog's direct one), the room checked, the file fetched. 1 when whole; else *err (HPERR_*).
@@ -1914,6 +1999,16 @@ static int pack_fetch(const HiresPackEntry *e, const char *dest, const char *arc
         if (hl >= sizeof(host)) { fclose(f); DeleteFileA(archive); *err = HPERR_NOPACK; return 0; }
         memcpy(host, h, hl);
         host[hl] = 0;
+        if (strstr(host, "archive.org") && size >= (16u << 20))
+        {
+            // archive.org: in parts at once (a connection alone gets ~200 KB/s); as one download when that fails
+            fclose(f);
+            if (download_parts(host, slash, archive, size, net, cancel)) { *gotLen = size; return 1; }
+            if (*cancel) { DeleteFileA(archive); *err = HPERR_CANCELLED; return 0; }
+            f = fopen(archive, "wb");
+            if (!f) { *err = HPERR_FILE; return 0; }
+            net->got = 0;
+        }
         st = NetDownload(host, slash, f, &len, net, cancel);
     }
     if (fclose(f)) st = 0;

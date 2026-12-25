@@ -7,4 +7,8 @@
        that started straight into LAIKA (no Aurora, whose Nova plugin lets every title through) timed out on
        every TCP connection while its DNS still answered: "no internet" until Aurora had run once. -->
   <privilege id="6"/>
+  <!-- Bit 0: the kernel's NtSetSystemTime lets a title set the console's clock only with it (or as a system
+       process) - without it C0000022, so a console left in 2005 kept its wrong date (the dashboard's own clock
+       setting stops at 2025). With it LAIKA sets the clock from a server's time, as Aurora does. -->
+  <privilege id="0"/>
 </xex>

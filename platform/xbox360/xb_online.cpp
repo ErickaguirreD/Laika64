@@ -52,6 +52,7 @@ static int s_dmSeen;                                // the last message told (ke
 static unsigned s_invitedTo;                        // the room of the last invitation received ...
 static DWORD s_invitedAt;                           // ... and when
 static char s_status[44];
+static char s_statusArt[16];   // its box art key (OnlineSetStatus)
 static volatile int s_myMs;         // this console's time to the server and back (the thread measures it)
 static volatile int s_inRoom;       // a room's lobby is open (told with the ping: "in a room" for the others)
 static int s_roomRtt;               // ... and the time its pings measured, ms
@@ -302,13 +303,14 @@ int OnlineList(int kind, int offset, std::vector<OnlineUser> *out)
     out->clear();
     if (kind != ONLINE_LIST_FRIENDS) add(&q, "offset", offset);
     if (kind == ONLINE_LIST_WEEK) add(&q, "list", 1);
-    if (!request_me(kind == ONLINE_LIST_FRIENDS ? "friends" : kind == ONLINE_LIST_RANK ? "rank" : kind == ONLINE_LIST_WEEK ? "week" : "users", q, &rows))
+    if (kind == ONLINE_LIST_RANK_ON) add(&q, "online", 1);
+    if (!request_me(kind == ONLINE_LIST_FRIENDS ? "friends" : kind == ONLINE_LIST_RANK || kind == ONLINE_LIST_RANK_ON ? "rank" : kind == ONLINE_LIST_WEEK ? "week" : "users", q, &rows))
         return 0;
     for (k = 0; k < rows.size(); k++)
     {
         // users, friends: name country avatar online status friend. rank: position name country avatar minutes online;
         // week: the same with seconds (this week's, online).
-        const int r = kind == ONLINE_LIST_RANK || kind == ONLINE_LIST_WEEK;
+        const int r = kind == ONLINE_LIST_RANK || kind == ONLINE_LIST_WEEK || kind == ONLINE_LIST_RANK_ON;
         OnlineUser u;
         memset(&u, 0, sizeof(u));
         copy(u.name, sizeof(u.name), field(rows[k], r).c_str());
@@ -321,6 +323,11 @@ int OnlineList(int kind, int offset, std::vector<OnlineUser> *out)
             u.minutes = atoi(field(rows[k], 4).c_str());
             if (kind == ONLINE_LIST_WEEK) u.minutes /= 60;
             u.online = atoi(field(rows[k], 5).c_str());
+            // (12-24) the table's: favourite game, games, rivals, signed up (the first 15; none from an older server)
+            copy(u.fav, sizeof(u.fav), field(rows[k], 6).c_str());
+            u.games = atoi(field(rows[k], 7).c_str());
+            u.rivals = atoi(field(rows[k], 8).c_str());
+            u.created = (unsigned)strtoul(field(rows[k], 9).c_str(), NULL, 10);
         }
         else
         {
@@ -690,7 +697,7 @@ int OnlineInvite(const char *name, unsigned code, int *live)
     add(&q, "g", s_me.tag);
     add(&q, "t", s_me.token);
     if (!request("invite", q, NULL, &how, s_error)) return 0;
-    *live = how == "live";
+    *live = how == "live" || how == "game";   // ("game": LAIKA Launch's plugin said it over another game)
     return 1;
 }
 
@@ -869,9 +876,13 @@ static void ping_news(const std::vector<std::string> &rows)
             {
                 s_dmSeen = id;
                 s_unread[from]++;
-                _snprintf(t, sizeof(t) - 1, Tr(T_ONLINE_N_DM), from.c_str(), text.c_str());
-                t[sizeof(t) - 1] = 0;
-                notice_add(t, 0, ONLINE_NOTE_DM);
+                // (field 4 "1": LAIKA Launch's plugin already showed it over a game - unread, but not said again)
+                if (field(rows[k], 4) != "1")
+                {
+                    _snprintf(t, sizeof(t) - 1, Tr(T_ONLINE_N_DM), from.c_str(), text.c_str());
+                    t[sizeof(t) - 1] = 0;
+                    notice_add(t, 0, ONLINE_NOTE_DM);
+                }
             }
         }
     }
@@ -967,11 +978,12 @@ int OnlineTopGames(char period, std::vector<OnlineTopGame> *out)
 }
 
 // ---- The thread: "still here" every two minutes, and the games played ----
-void OnlineSetStatus(const char *game)
+void OnlineSetStatus(const char *game, const char *art)
 {
     if (!s_thread) return;
     EnterCriticalSection(&s_lock);
     copy(s_status, sizeof(s_status), game);
+    copy(s_statusArt, sizeof(s_statusArt), game[0] ? art : "");
     LeaveCriticalSection(&s_lock);
 }
 
@@ -1376,7 +1388,7 @@ static DWORD WINAPI online_thread(LPVOID)
     int sentRoom = -1;               // ... and whether in a room
     for (;;)
     {
-        char status[44], err[sizeof(s_error)];
+        char status[44], statusArt[16], err[sizeof(s_error)];
         std::string q;
         Played p;
         int have = 0;
@@ -1426,6 +1438,7 @@ static DWORD WINAPI online_thread(LPVOID)
         }
         EnterCriticalSection(&s_lock);
         strcpy(status, s_status);
+        strcpy(statusArt, s_statusArt);
         if (!s_played.empty()) { p = s_played[0]; have = 1; }
         LeaveCriticalSection(&s_lock);
         if (have)
@@ -1455,6 +1468,7 @@ static DWORD WINAPI online_thread(LPVOID)
             int ok;
             if (room && s_roomRtt) s_myMs = s_roomRtt;
             add(&q, "status", status);
+            add(&q, "art", statusArt);
             add(&q, "since", s_dmSeen);
             add(&q, "ms", s_myMs);
             add(&q, "conn", OnlineMyConn());
@@ -1613,7 +1627,7 @@ static std::string qc_expand(const std::string &s)
             (i == 0 || s[i - 1] == ' ') && (i + 4 == s.size() || s[i + 4] == ' '))
         {
             const int n = (s[i + 2] - '0') * 10 + (s[i + 3] - '0');
-            if (n < 40) { out += Tr(T_QC_1 + n); i += 4; continue; }   // (QC_TEXTS: main.cpp)
+            if (n < 47) { out += Tr(T_QC_1 + n); i += 4; continue; }   // (QC_TEXTS: main.cpp)
         }
         out += s[i++];
     }
@@ -1681,6 +1695,8 @@ static int user_row(const std::string &r, OnlineUser *u)
     u->ms = atoi(field(r, 6).c_str());
     u->conn = atoi(field(r, 7).c_str());
     u->playSecs = atoi(field(r, 8).c_str());
+    u->plat = atoi(field(r, 9).c_str());   // (2026-12-23 servers; 0 before)
+    copy(u->art, sizeof(u->art), field(r, 10).c_str());   // (2026-12-24 servers; "" before)
     u->online = 1;
     return u->name[0] != 0;
 }
@@ -2110,7 +2126,15 @@ void OnlineRoomLeave(const char *why)
     OnlineRoomClose();
 }
 
-int OnlineRoomStart(void) { return s_room && NetWsSend(s_room, "start", 5, 1); }
+int OnlineRoomStart(int seconds)
+{
+    char line[16];
+    if (seconds <= 0) return s_room && NetWsSend(s_room, "start", 5, 1);
+    _snprintf(line, sizeof(line), "start\t%d", seconds);
+    return s_room && NetWsSend(s_room, line, (int)strlen(line), 1);
+}
+
+int OnlineRoomCancel(void) { return s_room && NetWsSend(s_room, "cancel", 6, 1); }
 
 int OnlineRoomHd(int has) { return s_room && NetWsSend(s_room, has ? "hd\t1" : "hd\t0", 4, 1); }
 

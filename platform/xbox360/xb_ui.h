@@ -55,6 +55,9 @@ float UiTime(void);
 // The menus' font (Settings > Interface > Font): 0 Inter, then the others of
 // xb_ui_fonts.h; it changes at the next UiBegin. Their count and names.
 void UiSetFont(int index);
+// Chinese characters' atlas (xb_ui_cjk.h): 1 the traditional one, 0 the simplified one; made at the first UiBegin
+// after a Chinese character is drawn.
+void UiSetCjk(int traditional);
 int UiFontCount(void);
 const char *UiFontName(int index);
 // Frames drawn so far (UiEnd calls): whether something was drawn in the frame
@@ -104,6 +107,15 @@ void UiFadeFrom(float seconds, float from);   // ... from a veil `from` dark (0 
 // A whole screen scaled by k around the screen's centre, then moved by (dx, dy), its alpha times `fade`: on top of
 // UiSetScale and UiSetShift (the screen's own, which it may reset while drawing). UiSetOuter(1, 0, 0, 1): none.
 void UiSetOuter(float k, float dx, float dy, float fade);
+// The picture last drawn (still in the GPU's EDRAM after its present, nothing cleared yet) copied into a new texture of
+// the screen's size (*w, *h its pixels): a screen carried into a transition (LAIKA Online's way in and out). NULL: none.
+IDirect3DTexture9 *UiGrabScreen(IDirect3DDevice9 *dev, int *w, int *h);
+// The whole interface scaled by k around the screen's middle (Interface > Zoom: TVs that cut the edges); 1: none.
+// Whatever covers the whole screen stays whole. UiZoomPush(0) draws what follows unzoomed (full-screen backgrounds),
+// returning the state before it to give back.
+void UiSetZoom(float k);
+float UiGetZoom(void);
+int UiZoomPush(int on);
 // Drawn over every interface frame, last (in UiEnd): the online notices' cards wherever the menus are.
 void UiSetEndHook(void (*hook)(void));
 // The panels' body colour: a dark tint of (r, g, b); r < 0: the interface's own.
@@ -181,6 +193,10 @@ float UiBrand(float x, float cy, float size);
 // Its width at `size` (UiBrand's), and the logo as large as fits the box
 // (x, y, w, h), centred across it, its bottom on the box's bottom.
 float UiBrandWidth(float size);
+// The intro's end (wiz_splash): its mark (middle, square) and name (middle, width, opacity) fly from there to the next
+// screen's UiBrand over its first frames, the intro's dark fading away; Stop forgets it (another intro begins).
+void UiBrandFlyFrom(float markCx, float markCy, float markSide, float nameCx, float nameCy, float nameW, float nameA);
+void UiBrandFlyStop(void);
 // The LAIKA 64 ONLINE logo (Play online's title), `h` pixels high, centred on (cx, cy).
 void UiOnlineLogo(float cx, float cy, float h, float alpha = 1.0f);
 // The logo's mark alone (the wolf in the cube), square, its surroundings clear: made on first use, kept.
@@ -227,7 +243,11 @@ void UiImageQuad(IDirect3DTexture9 *tex, const float *xy, float u0, float v0, fl
 // Many quads of one picture sent together: Begin, Add each (as UiImageQuad), End. Nothing else is drawn between.
 void UiQuadsBegin(IDirect3DTexture9 *tex);
 void UiQuadsAdd(const float *xy, float u0, float v0, float u1, float v1, D3DCOLOR color);
-void UiTrisAdd(const float *xy, const float *uv, D3DCOLOR color);   // a triangle: xy[6] on screen, uv[6] in the picture
+void UiTrisAdd(const float *xy, const float *uv, D3DCOLOR color);
+void UiRectH(float x, float y, float w, float h, D3DCOLOR left, D3DCOLOR right);   // colours across, left to right
+void UiSolidTri(const float *xy, D3DCOLOR c);   // a solid triangle (xy[6]) in the shapes' batch
+void UiDotsBegin(void);                          // the screen's moves worked out for UiDotAdd (again after any change)
+void UiDotAdd(float x, float y, float s, D3DCOLOR c);   // a small square as UiRect(x, y, s, s, c), quicker   // a triangle: xy[6] on screen, uv[6] in the picture
 void UiQuadsEnd(void);
 // Part (u0..u1, v0..v1, 0..1) of a picture stretched over (x, y, w, h).
 void UiImagePart(IDirect3DTexture9 *tex, float x, float y, float w, float h, float u0, float v0, float u1, float v1, D3DCOLOR color);
@@ -283,5 +303,10 @@ struct UiInput
 };
 void UiInputInit(UiInput *in);
 WORD UiInputPoll(UiInput *in);   // XINPUT_GAMEPAD_* bits newly pressed (or repeating)
+void UiInputHold(int on);
+// The Chatpad (or a USB keyboard), 12-25: a key pressed (or repeating) waiting - UiChatpadPending without taking it,
+// UiChatpadKey takes it: its character (0: none, a key such as Backspace) and its virtual key (VK_*).
+int UiChatpadPending(void);
+int UiChatpadKey(unsigned *codepoint, int *vk);        // 1: UiInputPoll answers nothing (a transition over a screen that must not be used yet)
 
 #endif

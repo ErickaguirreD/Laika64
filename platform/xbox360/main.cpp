@@ -161,6 +161,11 @@ static volatile LONG s_logQuit;
 static CRITICAL_SECTION s_logFileLock;   // the file only: the buffer lock is never held while writing
 static volatile LONG s_logDurable;        // online: the log thread commits the file to the disk (a whole-console hang lost
                                          // the log's last minute: the Fat, Smash Remix online 2026-11-19)
+// The log's last 256 KB copied every 10 s to laika64_live.log, written and closed each time: readable while LAIKA runs
+// (the log itself, open, cannot be fetched over the network meanwhile - 12-25).
+#define LOG_LIVE_MAX (256 * 1024)
+static std::string s_logLive;
+static volatile LONG s_logLiveNew;
 
 static void LogFlush(void)
 {
@@ -174,17 +179,40 @@ static void LogFlush(void)
     {
         fwrite(out.data(), 1, out.size(), s_log);
         fflush(s_log);
+        s_logLive += out;
+        if (s_logLive.size() > LOG_LIVE_MAX) s_logLive.erase(0, s_logLive.size() - LOG_LIVE_MAX);
+        s_logLiveNew = 1;
     }
     LeaveCriticalSection(&s_logFileLock);
 }
 
+// The live copy written (the log thread, every 10 s when something new was logged).
+static void LogLiveWrite(void)
+{
+    char path[64];
+    std::string copy;
+    FILE *f;
+    if (!s_logLiveNew) return;
+    EnterCriticalSection(&s_logFileLock);
+    copy = s_logLive;
+    s_logLiveNew = 0;
+    LeaveCriticalSection(&s_logFileLock);
+    _snprintf(path, sizeof(path) - 1, "%s:\\laika64_live.log", s_logDrive);
+    path[sizeof(path) - 1] = 0;
+    f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(copy.data(), 1, copy.size(), f);
+    fclose(f);
+}
+
 static DWORD WINAPI LogThread(LPVOID)
 {
-    int beat = 0;
+    int beat = 0, live = 0;
     while (!s_logQuit)
     {
         Sleep(500);
         LogFlush();
+        if (++live >= 20) { LogLiveWrite(); live = 0; }
         if (s_logDurable && s_log && ++beat >= 4)
         {
             // Every 2 s: fflush only hands the bytes to the system, whose cache a hard hang never writes.
@@ -823,6 +851,7 @@ static void RunDynarecTest(const Config *c, char *report, size_t len)
 
 static int s_netMode;   // netplay: 0 off, 1 host, 2 guest, -1 ended (see NetConfig)
 static int s_netPlayed; // the game being played went online (the detailed view's activity: PlayStatsAdd)
+static int s_wsCode;    // a game with a 16:9 code (ApplyGraphics): 1 written each frame, -1 its 4:3 value back, 0 none
 
 // The menu's Graphics settings on the renderer.
 static void ApplyGraphics(H64System *sys, H64Renderer *renderer, const Config *c)
@@ -849,6 +878,12 @@ static void ApplyGraphics(H64System *sys, H64Renderer *renderer, const Config *c
         resH = 720;
         aspect = 2;
     }
+    // A game's own 16:9 (anamorphic: its option, a widescreen ROM, a code): stretched, the wider 3D would widen
+    // it twice. The code only offline (another picture than the other consoles') and with the picture at 16:9.
+    const int ws = c->wsNative ? h64_game_widescreen(sys) : H64_WS_NONE;   // Screen > "Native 16:9"
+    if (ws && aspect == 1) aspect = 2;
+    if (online || h64_game_widescreen(sys) != H64_WS_CODE) s_wsCode = 0;
+    else s_wsCode = ws == H64_WS_CODE && aspect == 2 ? 1 : -1;
     sys->options.gfxKeepOffscreen = aspect == 1;
     if (!renderer) return;
     o.resW = resW;
@@ -1334,7 +1369,7 @@ static void NetBridgePass(const NetMsg *m, int from, NetMsg (*out)[NET_BRIDGE_BA
 #define NET_BACK_MENU_MS 1200       // BACK held this long: the menu (online), not the quick chat
 #define NET_CHAT_SHOW_MS 14000      // a message stays this long beside the game
 #define NET_CHAT_LINES 8
-#define QC_TEXTS 40   // the quick chat's texts (T_QC_1...): sent as their number, "@q<n>" (the first 8 as before 2.2.2)
+#define QC_TEXTS 47   // the quick chat's texts (T_QC_1...): sent as their number, "@q<n>" (the first 8 as before 2.2.2)
 #define QC_CATS 5     // ... in tabs (LB/RB): the game, teasing, notices, greetings, community - 8 each
 static const unsigned char s_qcTab[QC_CATS][8] = {
     { 0, 1, 3, 6, 8, 9, 10, 11 },          // the game: good game, well played, rematch?, let's go, so close, lucky, I won, one more
@@ -1351,6 +1386,7 @@ static int s_qcOpen, s_qcKbd, s_qcRow, s_qcCol;   // the quick chat open, its ke
 static WORD s_qcPrev;
 static char s_qcText[84];
 static OnlineKbd s_qcKb;
+static int s_qcPad;   // the keyboard opened by typing on the Chatpad: only its line of text shown until the D-pad or A (12-25)
 // The online window (BACK held in a room's game): over the running game - nobody's game stops for it - a few
 // settings that cost nothing and the ways out (NetWindowInput). The controller plays nothing while it shows, and
 // after it until its buttons are let go (the B that closed it is not the game's).
@@ -1802,8 +1838,8 @@ static void NetPad(H64System *sys)
         if (k == 0)
         {
             if (s_owMute && (!s_padValid || !s_pad.Gamepad.wButtons)) s_owMute = 0;   // the online window's buttons let go
-            if (s_padValid && !(s_pad.Gamepad.wButtons & XINPUT_GAMEPAD_BACK) && !s_qcOpen && !s_owOpen && !s_owMute)
-                PadFromXInput(&s_pad.Gamepad, 0, &local[0]);   // the quick chat, the online window: it plays nothing
+            if (s_padValid && !(s_pad.Gamepad.wButtons & XINPUT_GAMEPAD_BACK) && (!s_qcOpen || s_qcPad) && !s_owOpen && !s_owMute)
+                PadFromXInput(&s_pad.Gamepad, 0, &local[0]);   // the quick chat, the online window: it plays nothing (typing on the Chatpad: it plays on, 12-25)
         }
         else if (XInputGetState(k, &xs) == ERROR_SUCCESS) PadFromXInput(&xs.Gamepad, k, &local[k]);
     }
@@ -2602,6 +2638,7 @@ static void NetQuickChatKeyboard(void)
     s_qcLtWas = s_qcRtWas = 255;   // triggers already held fire nothing
     s_qcPhrase = s_qcPhraseCol = 0;
     s_qcPrev = 0xFFFF;
+    s_qcPad = 0;
 }
 
 // The quick chat's buttons, each frame while it is open.
@@ -2610,6 +2647,32 @@ static void NetQuickChatInput(void)
     const WORD b = s_padValid ? s_pad.Gamepad.wButtons : 0, down = b & ~s_qcPrev & ~(WORD)XINPUT_GAMEPAD_BACK;
     const int cols = s_qcRow == 0 ? EMOJI_COUNT : s_qcRow <= 2 ? 4 : 1;
     s_qcPrev = b;
+    if (s_qcKbd && s_qcPad)
+    {
+        // Typed from the Chatpad (12-25): its keys only - the controller goes on playing; Enter sends and closes,
+        // Backspace with nothing written closes.
+        unsigned cp;
+        int vk;
+        if (!s_qcText[0] && UiChatpadPending() && UiChatpadKey(&cp, &vk))
+        {
+            if (vk == VK_BACK) { s_qcOpen = s_qcKbd = s_qcPad = 0; xb_audio_ui_sound(XB_SFX_BACK); return; }
+            if (vk == VK_RETURN) { s_qcOpen = s_qcKbd = s_qcPad = 0; return; }
+            if (cp >= 32 && cp < 0x800)
+            {
+                // (the key taken to look at it: typed as kbd_input would)
+                if (cp < 0x80) { s_qcText[0] = (char)cp; s_qcText[1] = 0; }
+                else { s_qcText[0] = (char)(0xC0 | (cp >> 6)); s_qcText[1] = (char)(0x80 | (cp & 0x3F)); s_qcText[2] = 0; }
+            }
+        }
+        kbd_input(&s_qcKb, 0);
+        if (s_qcKb.enter)
+        {
+            s_qcKb.enter = 0;
+            if (s_qcText[0]) { xb_audio_ui_sound(XB_SFX_SELECT); NetChatSay(s_qcText); s_qcText[0] = 0; }
+            s_qcOpen = s_qcKbd = s_qcPad = 0;
+        }
+        return;
+    }
     if (s_qcKbd)
     {
         // A writes, LB (or X) deletes, RB a space, Y capitals, LT the emojis, RT sends (START no more), B back;
@@ -2642,6 +2705,8 @@ static void NetQuickChatInput(void)
         }
         if (lt > 128 && s_qcLtWas <= 128) kbd_toggle_emoji(&s_qcKb);   // the letters or the emojis
         s_qcLtWas = lt;
+        if (kd & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_A))
+            s_qcPad = 0;   // (the controller used: the whole keyboard)
         if (rt > 128 && s_qcRtWas <= 128)
         {
             s_qcRtWas = rt;
@@ -2651,6 +2716,13 @@ static void NetQuickChatInput(void)
         }
         s_qcRtWas = rt;
         kbd_input(&s_qcKb, kd);
+        if (s_qcKb.enter)
+        {
+            // Enter on the Chatpad: sent, and the chat closed when it was opened by typing (back to the game)
+            s_qcKb.enter = 0;
+            if (s_qcText[0]) { xb_audio_ui_sound(XB_SFX_SELECT); NetChatSay(s_qcText); s_qcText[0] = 0; }
+            if (s_qcPad) { s_qcOpen = s_qcKbd = s_qcPad = 0; }
+        }
         return;
     }
     if (down & XINPUT_GAMEPAD_B) { s_qcOpen = 0; xb_audio_ui_sound(XB_SFX_BACK); return; }
@@ -2754,12 +2826,13 @@ static void NetOverlayDraw(IDirect3DDevice9 *dev)
         }
     }
     if (s_owOpen) { NetWindowDraw(); return; }
-    if (!s_qcOpen)
+    if (!s_qcOpen || s_qcPad)
     {
         // The last messages beside the game, for a few seconds, with who wrote them (unless the online window
-        // hid them: the quick chat still shows them).
+        // hid them: the quick chat still shows them). Typing on the Chatpad: its line under them, as the next
+        // message - fainter, a thin blue edge, a blinking bar, "Enter" (proto_chat_juego A, 12-25).
         int y = 0;
-        if (!s_netShowChat) return;
+        if (!s_netShowChat && !s_qcPad) return;
         for (k = 0; k < s_netChatCount; k++)
         {
             const NetChatLine *l = &s_netChat[k];
@@ -2773,11 +2846,23 @@ static void NetOverlayDraw(IDirect3DDevice9 *dev)
             NetChatBody(UI_SAFE_X + tw + 12, UI_SAFE_Y + 57 + y * 40, 18, l->text, UiAlpha(UI_COL_TEXT, a));
             y++;
         }
+        if (s_qcPad)
+        {
+            const char *me = OnlineMe()->tag;
+            const float ty = UI_SAFE_Y + 40 + y * 40, nw = UiTextWidth(UI_BOLD, 18, me);
+            const float textW = UiTextWidth(UI_REGULAR, 18, s_qcText), w = nw + 12 + textW + 14 + UiTextWidth(UI_BOLD, 12, "Enter") + 12;
+            UiRoundRect(UI_SAFE_X - 8, ty, w + 16, 34, 12, UiAlpha(UI_COL_PANEL, 0.75f), UiAlpha(UI_COL_PANEL, 0.75f));
+            UiRoundRing(UI_SAFE_X - 8, ty, w + 16, 34, 12, 1.0f, D3DCOLOR_ARGB(160, 150, 190, 255));
+            UiText(UI_BOLD, 18, UI_SAFE_X, ty + 17, D3DCOLOR_ARGB(150, 150, 190, 255), me, UI_LEFT);
+            UiText(UI_REGULAR, 18, UI_SAFE_X + nw + 12, ty + 17, UI_COL_TEXT, s_qcText, UI_LEFT);
+            if (fmodf(UiTime(), 1.0f) < 0.6f) UiRect(UI_SAFE_X + nw + 14 + textW, ty + 8, 2, 18, UI_COL_TEXT);
+            UiText(UI_BOLD, 12, UI_SAFE_X + w - 4, ty + 17, D3DCOLOR_ARGB(170, 200, 204, 214), "Enter", UI_RIGHT);
+        }
         return;
     }
     // The quick chat: the last messages, then the emojis, the quick texts and the keyboard (or the keyboard open).
     {
-        const float w = 960, h = s_qcKbd ? 392 : 292, x = (UI_WIDTH - w) * 0.5f, y = UI_HEIGHT - h - 50, cx = x + w * 0.5f;
+        const float w = 960, h = s_qcKbd ? (s_qcPad ? 74 : 392) : 292, x = (UI_WIDTH - w) * 0.5f, y = UI_HEIGHT - h - 50, cx = x + w * 0.5f;
         const int first = s_netChatCount > 5 ? s_netChatCount - 5 : 0;
         UiPanel(x, y - 200, w, 190, 18);
         for (k = first; k < s_netChatCount; k++)
@@ -2793,6 +2878,12 @@ static void NetOverlayDraw(IDirect3DDevice9 *dev)
             // The text, the quick phrases (up from the first row of keys; A sends one), the tabs, the keys.
             float px = x + 30;
             kbd_draw_text(&s_qcKb, cx, y + 16, w - 60, 42, 20);
+            if (s_qcPad)
+            {
+                // typed from the Chatpad: the line alone (Enter sends, B closes)
+                UiScreenFooter(Tr(T_FOOT_QC_PAD));
+                return;
+            }
             for (k = 0; k < QC_PHRASES; k++)
             {
                 const int on = s_qcPhrase && s_qcPhraseCol == k;
@@ -3480,6 +3571,40 @@ static void SaveStateThumb(H64System *sys, int slot)
     free(small);
     s_stateThumbSlot = -1;   // the States page shows the new picture
     s_slotsMade = 0;         // ... and its slot's small one
+}
+
+// <save folder>esume.thm: the game's last frame when it was left, as state<N>.thm but at most RESUME_W x
+// RESUME_H - the home's "Keep playing" picture, sharp (a ScreenScraper snap is 320x240).
+#define RESUME_W 960
+#define RESUME_H 540
+static void SaveResumeFrame(H64System *sys)
+{
+    char path[224];
+    int w = 0, h = 0, tw, th;
+    u8 *px, *small;
+    FILE *f;
+    if (!sys->renderer || !s_saveDir[0]) return;
+    h64_hle_async_wait(sys);
+    WorkWaitAll(NULL);   // the device is this thread's for the capture
+    px = h64_xenos_grab_frame(sys->renderer, &w, &h);
+    if (!px) return;
+    h64_image_fit(w, h, RESUME_W, RESUME_H, &tw, &th);
+    small = tw == w && th == h ? px : h64_image_scale(px, w, h, tw, th);
+    if (small != px) free(px);
+    if (!small) return;
+    _snprintf(path, sizeof(path) - 1, "%sresume.thm", s_saveDir);
+    path[sizeof(path) - 1] = 0;
+    f = fopen(path, "wb");
+    if (f)
+    {
+        u32 dims[2] = { (u32)tw, (u32)th };
+        fwrite("H64T", 1, 4, f);
+        fwrite(dims, 4, 2, f);
+        fwrite(small, 1, (size_t)tw * th * 4, f);
+        fclose(f);
+        H64_INFO("[main] last frame kept for the home: %dx%d", tw, th);
+    }
+    free(small);
 }
 
 // The slot kept for the save made when a controller is unplugged (0: none):
@@ -4598,8 +4723,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     XEnableScreenSaver(FALSE);   // the system dimmed the picture after minutes without a press (watching, or the other player's turn)
     __try { r = RunGameBody(dev, c, romPath); }
     __except (CrashFilter(GetExceptionInformation())) { r = RG_DASHBOARD; }
-    MenuInGame(0);
-    XEnableScreenSaver(TRUE);
+    MenuInGame(0);   // (the system's screen saver stays off: the menus have their own)
     return r;
 }
 
@@ -4667,7 +4791,12 @@ static int RunGameBody(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     MenuOnlineGameName(rom, sys->rom.crc1, sys->rom.crc2, onlineGame, sizeof(onlineGame));
     _snprintf(onlineCode, sizeof(onlineCode) - 1, "%s / %08X", sys->rom.gameCode, sys->rom.crc1);
     onlineCode[sizeof(onlineCode) - 1] = 0;
-    OnlineSetStatus(onlineGame);
+    {
+        // (and its box art's key, for the others' "playing now")
+        char artKey[16] = "";
+        if (!ArtKeyFromCode(sys->rom.name, onlineCode, artKey)) artKey[0] = 0;
+        OnlineSetStatus(onlineGame, artKey);
+    }
     if (statsOn)
     {
         u32 rw, rh;
@@ -4726,6 +4855,7 @@ static int RunGameBody(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     xb_audio_ui_enable(c->uiSounds);   // the pause menu's button sounds (also for a game started without the ROM list)
     xb_audio_ui_style(c->uiSoundStyle);
     UiSetFont(c->uiFont);   // the menus' letters, also for a game started without the ROM list
+    UiSetZoom(c->uiZoom / 100.0f);   // (and their zoom)
     H64_INFO("[main] audio queue target %d ms", xb_audio_target_ms());
     if (xb_audio_init() == 0)
     {
@@ -4792,8 +4922,15 @@ static int RunGameBody(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     HiresOpen(sys, renderer, c);
     NetConnect(sys, c);
     SettingsSetOnline(s_netMode > 0);   // the pause menu's settings without V-Sync
+    {
+        // "Native 16:9" only for a game with its own, its text saying how it is turned on and when it shows.
+        static const int hints[] = { 0, T_WSH_MK64, T_WSH_SSB, T_WSH_REMIX, T_WSH_GOLDENEYE, T_WSH_PERFECT_DARK, T_WSH_BANJO_TOOIE,
+                                     T_WSH_JET_FORCE, T_WSH_MICKEY, T_WSH_STARSHOT, T_WSH_ROM };
+        const int h = h64_game_widescreen_hint(sys);
+        SettingsSetWsGame(h64_game_widescreen(sys) != H64_WS_NONE, h > 0 && h < (int)(sizeof(hints) / sizeof(hints[0])) ? hints[h] : 0);
+    }
     CheatsOpen(sys);
-    s_stateSlot = c->stateSlot >= 1 && c->stateSlot <= 9 ? c->stateSlot : 1;
+    s_stateSlot = c->stateSlot >= 1 && c->stateSlot <= CONFIG_STATE_SLOTS ? c->stateSlot : 1;
     s_statePending = 0;
     {
         // The main menu's "Continue": the game started at its last save state.
@@ -4997,6 +5134,11 @@ static int RunGameBody(IDirect3DDevice9 *dev, Config *c, const char *romPath)
             backSince = 0;
         }
         prevButtons = s_padValid ? s_pad.Gamepad.wButtons : 0;
+        if (!s_qcOpen && !s_owOpen && s_netMode > 0 && s_netRoomGame && s_netWs && UiChatpadPending())
+        {
+            NetQuickChatKeyboard();   // typing on the Chatpad: the chat's line opens with what is typed (12-25)
+            s_qcPad = 1;
+        }
         if (s_qcOpen) NetQuickChatInput();
         else if (s_owOpen && s_netMode <= 0) s_owOpen = 0;   // the online game over meanwhile ("sigues solo")
         else if (s_owOpen)
@@ -5217,6 +5359,7 @@ static int RunGameBody(IDirect3DDevice9 *dev, Config *c, const char *romPath)
             if (QpcMs() - s0 > s_maxSaves) s_maxSaves = QpcMs() - s0;
         }
         if (!s_cheats.list.empty() && s_netMode <= 0) h64_cheats_apply(&s_cheats, sys);   // the cheats on: written once a frame
+        if (s_wsCode && s_netMode == 0) h64_widescreen_frame(sys, s_wsCode > 0);
         {
             int i;
             for (i = 0; i < c->shotCount; i++)
@@ -5458,11 +5601,13 @@ static int RunGameBody(IDirect3DDevice9 *dev, Config *c, const char *romPath)
             instrAtPerf = sys->cpu.instructions;
         }
     }
+    if (presented > 120) SaveResumeFrame(sys);   // (a game played: the home's picture of it)
     RumbleUpdate(sys, 1);
     WorkersStop(sys);
     SavesTick(sys, presented, 1);
     if (s_netHiTex >= 0) { c->hiTex = s_netHiTex; s_netHiTex = -1; }
     SettingsSetOnline(0);
+    SettingsSetWsGame(-1, 0);
     NetStop();
     LogFlush();
     if (s_stateThumb) { UiImageRelease(dev, s_stateThumb); s_stateThumb = NULL; }
@@ -5669,6 +5814,10 @@ int __cdecl main()
                 if (!cfg.xenia) OnlineInit(s_logDrive);   // Settings > Online play: the profile, "still here" to the server
             }
             xb_audio_init();   // the engine must be up before the browser's music (game:\music\); a game's own call then does nothing
+            // The system's own screen saver off in the menus too (RunGame turned it off for games only): after minutes
+            // without a press it came on there, and the sound changed with it until the next press (user report
+            // 12-24). The menus have their own screen saver (Interface > Screen saver).
+            XEnableScreenSaver(FALSE);
             for (;;)
             {
                 base = cfg;

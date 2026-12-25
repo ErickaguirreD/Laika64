@@ -65,4 +65,24 @@ u32 h64_game_cpi(const char *gameCode, u32 cpi);
 // player chose otherwise: a game whose frames now and then take longer than a refresh.
 int h64_game_frame_reserve(const char *gameCode);
 
+// 16:9 a game draws itself: anamorphic (the 4:3 picture squeezed, to be
+// stretched to 16:9), so the wider 3D (aspect 1) must not widen it again.
+enum
+{
+    H64_WS_NONE = 0,
+    H64_WS_OWN = 1,    // its own 16:9 option, saved with the game (to turn on once), or a widescreen ROM
+    H64_WS_CODE = 2    // made anamorphic by a code the emulator writes (h64_widescreen_frame)
+};
+int h64_game_widescreen(const H64System *sys);
+// Which game it is, for the pause menu's text on turning that 16:9 on (H64_WSH_*; 0 none).
+enum
+{
+    H64_WSH_NONE = 0, H64_WSH_MK64, H64_WSH_SSB, H64_WSH_REMIX, H64_WSH_GOLDENEYE, H64_WSH_PERFECT_DARK,
+    H64_WSH_BANJO_TOOIE, H64_WSH_JET_FORCE, H64_WSH_MICKEY, H64_WSH_STARSHOT, H64_WSH_ROM
+};
+int h64_game_widescreen_hint(const H64System *sys);
+// H64_WS_CODE games, once a frame (never online): `on` the code while the picture is stretched to 16:9;
+// otherwise its value back to the game's 4:3 one (the option turned off in game).
+void h64_widescreen_frame(H64System *sys, int on);
+
 #endif

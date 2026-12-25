@@ -36,8 +36,11 @@
 #include "xb_emojis_anim.h"
 #include "xb_avatar_laika.h"
 #include "xb_avatar_custom.h"
+#include "xb_laika_head_small.h"
+#include "xb_game_marks.h"
 #include "xb_country_flags.h"
 #include "xb_wizref.h"
+#include "xb_vs_sounds.h"
 #include "xb_ui.h"
 #include "xb_update.h"
 #include "xb_hirespack.h"
@@ -77,6 +80,17 @@ static float anim_step_rate(UiAnim *a, float target, int restart, float rate, fl
 }
 
 static float anim_step(UiAnim *a, float target, int restart) { return anim_step_rate(a, target, restart, 16.0f, 0.25f); }
+
+// A white frame gliding from the tile it was on to the one picked, as the main menu's (the online hub's home, Social's
+// sections, the profile's choices: 12-24); a.[4] its x, y, w, h.
+// breathe: growing and shrinking a few pixels (LAIKA Online's tiles, 12-25)
+static void glide_frame(UiAnim a[4], float x, float y, float w, float h, int breathe = 0)
+{
+    const float fx = anim_step_rate(&a[0], x, 0, 14.0f, 0.5f), fy = anim_step_rate(&a[1], y, 0, 14.0f, 0.5f);
+    const float fw = anim_step_rate(&a[2], w, 0, 14.0f, 0.5f), fh = anim_step_rate(&a[3], h, 0, 14.0f, 0.5f);
+    const float o = 4.0f + (breathe ? 6.0f * (0.5f + 0.5f * sinf(UiTime() * 2.6f)) - 3.0f : 0.0f);
+    UiRoundRing(fx - o, fy - o, fw + 2 * o, fh + 2 * o, 0, 4.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
 
 // The LAIKA 64 logo's size everywhere (UiBrand's `size`: 1.9x as high).
 #define BRAND_SIZE 34.0f
@@ -145,6 +159,7 @@ static void selection_bar_side(float x, float y, float w, float h, int right)
 // The menus' edges (Settings > Interface > Borders and panels): their colour
 // (the selection's unless one is chosen), strength and glow (ui_from_config).
 static int s_edgeRgb[3] = { 120, 205, 255 }, s_edgeOp = 100, s_edgeGlow;   // s_edgeGlow: Config::borderGlow (see s_glowLabels)
+static int s_edgeCustom, s_edgeWidth = 1, s_panelOp = 30;   // a swatch chosen for the edges (not the selection's colour); its width; Config::panelOpacity
 #define GLOW_COUNT 6   // Config::borderGlow's values (s_glowLabels)
 #define EDGE_COL(a) D3DCOLOR_ARGB((int)(a), s_edgeRgb[0], s_edgeRgb[1], s_edgeRgb[2])
 
@@ -806,6 +821,7 @@ static const struct { int label, desc; } s_rowDesc[] = {
     { T_START_ROM, T_D_START_ROM },
     { T_STATS_SHARE, T_D_STATS_SHARE },
     { T_STRETCH, T_D_STRETCH },
+    { T_WS_NATIVE, T_D_WS_NATIVE },
     { T_SYSTEM, T_D_SYSTEM },
     { T_TEXFILTER, T_D_TEXFILTER },
     { T_TRANSLATE_DESC, T_D_TRANSLATE_DESC },
@@ -828,13 +844,18 @@ static const struct { int label, desc; } s_rowDesc[] = {
     { T_HIDE_HINTS, T_D_HIDE_HINTS },
     { T_NOTIFY, T_D_NOTIFY },
     { T_START_SCREEN, T_D_START_SCREEN },
-    { T_SHOW_NEWS, T_D_SHOW_NEWS }
+    { T_SHOW_NEWS, T_D_SHOW_NEWS },
+    { T_UI_ZOOM, T_D_UI_ZOOM },
+    { T_VIEW_LOCK, T_D_VIEW_LOCK }
 };
+
+static int s_wsHint;   // in game: the text on "Native 16:9" for that game (SettingsSetWsGame), 0 the general one
 
 // What a row does (by its label as shown), NULL when there is no text for it.
 static const char *row_desc(const char *label)
 {
     size_t i;
+    if (s_wsHint && !strcmp(label, Tr(T_WS_NATIVE))) return Tr(s_wsHint);
     for (i = 0; i < sizeof(s_rowDesc) / sizeof(s_rowDesc[0]); i++)
         if (!strcmp(label, Tr(s_rowDesc[i].label))) return Tr(s_rowDesc[i].desc);
     return NULL;
@@ -855,7 +876,7 @@ static const KodiPage s_kodiPages[] = {
     { T_GRAPHICS, { { T_KC_QUALITY, { T_PRESET, T_TEXFILTER, T_HIRESTEX, T_HIRES_DL, T_HIRES_PNG } },
                     { T_KC_FILTERS, { T_FXAA, T_SHARPEN, T_BLUR, T_ANTIFLICKER } },
                     { T_KC_EFFECTS, { T_SCREEN_EFFECT } } } },
-    { T_SCREEN, { { T_KC_IMAGE, { T_RESOLUTION, T_RES_169, T_STRETCH, T_PIC_CAL } },
+    { T_SCREEN, { { T_KC_IMAGE, { T_RESOLUTION, T_RES_169, T_STRETCH, T_WS_NATIVE, T_PIC_CAL } },
                   { T_KC_COLOR, { T_BRIGHTNESS, T_COLOR_STYLE } },
                   { T_KC_DISPLAY, { T_VSYNC, T_FRAME_RESERVE } } } },
     { T_SOUND, { { T_VOLUME, { T_VOLUME } },
@@ -1935,7 +1956,7 @@ enum { V_GAME = 0, V_SFX, V_MUSIC, V_COUNT };
 // The Interface page (ROM list only); B goes back, no row for it. Borders and
 // panels, Wallpapers, Background effect and Screen saver open their own pages with A.
 // In the parts' order: look (language first), colours, backgrounds, the game list.
-enum { I_LANGUAGE = 0, I_FONT, I_SELCOLOR, I_BORDERS, I_WALLPAPERS, I_EFFECT, I_SAVER, I_DESIGN };   // the welcome intro always plays (it loads the list): no row
+enum { I_LANGUAGE = 0, I_FONT, I_UIZOOM, I_SELCOLOR, I_BORDERS, I_WALLPAPERS, I_EFFECT, I_SAVER, I_DESIGN };   // the welcome intro always plays (it loads the list): no row
 static int s_saverPage;   // Interface > Screen saver
 enum { SAVER_OFF = 0, SAVER_EFFECT, SAVER_WALL, SAVER_LOGO, SAVER_CLOCK, SAVER_COUNT };   // Config::saverMode
 #define I_IMAGES (I_DESIGN + 1)    // "Game images": the pictures shown and their downloads, on their own page (ROM list only)
@@ -1954,15 +1975,42 @@ static int paths_input(UiMenu *m, Config *c, WORD down);
 #define I_NOTIFY (I_DESIGN + 8)     // "Notifications": the online news shown and the rumble with them, on their own page (ROM list only)
 #define I_STARTSCREEN (I_DESIGN + 9)   // "Start screen": the main menu, the game list or Online play when LAIKA opens (ROM list only)
 #define I_SHOWNEWS (I_DESIGN + 10)     // "Show news": the main menu's news ticker (ROM list only)
+#define I_VIEWLOCK (I_DESIGN + 11)     // "Lock views": BACK changes neither the main menu's view nor the list's (ROM list only)
 static const int s_startScreenLabels[3] = { T_START_MENU, T_START_LIST, T_START_ONLINE };
 static int s_notifyPage;             // Interface > Notifications
 static void settings_notify(UiMenu *m, const Config *c);
 static int s_hideHints;              // Config::hideHints (ui_from_config)
+static int s_viewLock;               // Config::viewLock (ui_from_config)
 static int s_viewPanel;              // START's View panel is open over the list (its own button prompts)
+// Button prompts without BACK's while the views are locked (it changes nothing then): taken from the translated
+// prompts, so every language's stay whole.
+static const char *hints_unlocked(const char *hints, char *out, size_t size)
+{
+    const char *p = hints;
+    size_t o = 0;
+    if (!s_viewLock || !strstr(hints, "BACK:")) return hints;
+    while (*p && o + 1 < size)
+    {
+        const char *e = strchr(p, '|');
+        const size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (strncmp(p, "BACK:", 5))
+        {
+            if (o && o + 1 < size) out[o++] = '|';
+            if (o + len >= size) break;
+            memcpy(out + o, p, len);
+            o += len;
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+    out[o] = 0;
+    return out;
+}
 // The ROM list's button prompts (none glowing); none at all with Interface > Hide buttons, nor under the View panel.
 static void browser_footer(int empty)
 {
-    if (!s_hideHints && !s_viewPanel) UiScreenFooterSmall(Tr(empty ? T_FOOT_BROWSER_EMPTY : T_FOOT_BROWSER));   // smaller, as the main menu's
+    char kept[256];
+    if (!s_hideHints && !s_viewPanel) UiScreenFooterSmall(hints_unlocked(Tr(empty ? T_FOOT_BROWSER_EMPTY : T_FOOT_BROWSER), kept, sizeof(kept)));   // smaller, as the main menu's
 }
 static int s_gameBg;                 // Config::gameBackdrop (ui_from_config)
 static int s_videoBg;                // Config::videoBackdrop: the video behind every view, not over the game's picture
@@ -1989,16 +2037,20 @@ static int design_row(int d) { return d == BD_CAROUSEL || d == BD_SPOTLIGHT || d
 enum { BGFX_OFF = 0, BGFX_WAVES, BGFX_PULSE, BGFX_RAIN, BGFX_VORTEX, BGFX_RIPPLES, BGFX_SILK, BGFX_EMBERS, BGFX_GRID,
        BGFX_UNDERWATER, BGFX_ENERGY, BGFX_AURORA, BGFX_LIQUID, BGFX_PARTICLES, BGFX_SMOKE, BGFX_XMB, BGFX_PS4_FLOW,
        BGFX_PS4_BOKEH, BGFX_NEBULA, BGFX_FIRE_DUST, BGFX_LAVA, BGFX_PRISM, BGFX_TOPO, BGFX_HEX, BGFX_SPIRAL, BGFX_INK, BGFX_HOLO,
-       BGFX_FRACTAL, BGFX_BURST, BGFX_WARP, BGFX_PSP, BGFX_GALAXY, BGFX_COSMIC_NEBULA, BGFX_PLANET, BGFX_METEORS, BGFX_BLACK_HOLE, BGFX_ASTEROIDS, BGFX_ECLIPSE, BGFX_SOLAR, BGFX_PULSAR, BGFX_COMET, BGFX_MILKY, BGFX_SUPERNOVA, BGFX_EARTH, BGFX_CONSTELLATIONS, BGFX_DEEP_FIELD, BGFX_CYBER_CITY, BGFX_MOON_OCEAN, BGFX_FIREFLIES, BGFX_DUNES, BGFX_JELLYFISH, BGFX_DIGITAL_RAIN, BGFX_CIRCUIT, BGFX_SYNTHWAVE, BGFX_STORM, BGFX_KALEIDOSCOPE, BGFX_PIXEL_LAND, BGFX_FLOW_FIELD, BGFX_SAKURA, BGFX_GEARS, BGFX_N64_CUBES, BGFX_VOLCANO, BGFX_ISLANDS, BGFX_FIREWORKS, BGFX_CORAL_REEF, BGFX_SNOW_CABIN, BGFX_EQUALIZER, BGFX_AUTUMN, BGFX_GLASS_RAIN, BGFX_BOKEH_LIGHTS, BGFX_CITY_AIR, BGFX_DNA, BGFX_LOW_POLY, BGFX_NIGHT_TRAIN, BGFX_BALLOONS, BGFX_PORTAL, BGFX_MILKY_DESERT, BGFX_MILKY_LAKE, BGFX_MILKY_ARCH, BGFX_MILKY_CORE, BGFX_MILKY_TRAILS, BGFX_ANDROMEDA, BGFX_WHIRLPOOL, BGFX_SOMBRERO, BGFX_ELLIPTICAL, BGFX_BARRED, BGFX_COLLISION, BGFX_RING_GALAXY, BGFX_GAL_CLUSTER, BGFX_QUASAR, BGFX_MAGELLANIC, BGFX_PILLARS, BGFX_ORION, BGFX_CRAB, BGFX_HORSEHEAD, BGFX_HELIX, BGFX_RING_NEB, BGFX_CARINA, BGFX_BUTTERFLY, BGFX_LAGOON, BGFX_COUNT };
+       BGFX_FRACTAL, BGFX_BURST, BGFX_WARP, BGFX_PSP, BGFX_GALAXY, BGFX_COSMIC_NEBULA, BGFX_PLANET, BGFX_METEORS, BGFX_BLACK_HOLE, BGFX_ASTEROIDS, BGFX_ECLIPSE, BGFX_SOLAR, BGFX_PULSAR, BGFX_COMET, BGFX_MILKY, BGFX_SUPERNOVA, BGFX_EARTH, BGFX_CONSTELLATIONS, BGFX_DEEP_FIELD, BGFX_CYBER_CITY, BGFX_MOON_OCEAN, BGFX_FIREFLIES, BGFX_DUNES, BGFX_JELLYFISH, BGFX_DIGITAL_RAIN, BGFX_CIRCUIT, BGFX_SYNTHWAVE, BGFX_STORM, BGFX_KALEIDOSCOPE, BGFX_PIXEL_LAND, BGFX_FLOW_FIELD, BGFX_SAKURA, BGFX_GEARS, BGFX_N64_CUBES, BGFX_VOLCANO, BGFX_ISLANDS, BGFX_FIREWORKS, BGFX_CORAL_REEF, BGFX_SNOW_CABIN, BGFX_EQUALIZER, BGFX_AUTUMN, BGFX_GLASS_RAIN, BGFX_BOKEH_LIGHTS, BGFX_CITY_AIR, BGFX_DNA, BGFX_LOW_POLY, BGFX_NIGHT_TRAIN, BGFX_BALLOONS, BGFX_PORTAL, BGFX_MILKY_DESERT, BGFX_MILKY_LAKE, BGFX_MILKY_ARCH, BGFX_MILKY_CORE, BGFX_MILKY_TRAILS, BGFX_ANDROMEDA, BGFX_WHIRLPOOL, BGFX_SOMBRERO, BGFX_ELLIPTICAL, BGFX_BARRED, BGFX_COLLISION, BGFX_RING_GALAXY, BGFX_GAL_CLUSTER, BGFX_QUASAR, BGFX_MAGELLANIC, BGFX_PILLARS, BGFX_ORION, BGFX_CRAB, BGFX_HORSEHEAD, BGFX_HELIX, BGFX_RING_NEB, BGFX_CARINA, BGFX_BUTTERFLY, BGFX_LAGOON,
+       BGFX_GRAPHITE, BGFX_SILVER, BGFX_RIBBONS, BGFX_HALO, BGFX_STEEL, BGFX_PEARL, BGFX_GREY_BOKEH,   // (LAIKA Launch's greys, 12-25)
+       BGFX_COUNT };
 static const int s_fxLabels[BGFX_COUNT] = { T_OFF, T_FX_WAVES, T_FX_PULSE, T_FX_RAIN, T_FX_VORTEX, T_FX_RIPPLES, T_FX_SILK,
                                             T_FX_EMBERS, T_FX_GRID, T_FX_UNDERWATER, T_FX_ENERGY, T_FX_AURORA, T_FX_LIQUID,
                                             T_FX_PARTICLES, T_FX_SMOKE, T_FX_XMB, T_FX_PS4_FLOW, T_FX_PS4_BOKEH,
                                             T_FX_NEBULA, T_FX_FIRE_DUST, T_FX_LAVA, T_FX_PRISM, T_FX_TOPO, T_FX_HEX, T_FX_SPIRAL,
-                                            T_FX_INK, T_FX_HOLO, T_FX_FRACTAL, T_FX_BURST, T_FX_WARP, T_FX_PSP, T_FX_GALAXY, T_FX_COSMIC_NEBULA, T_FX_PLANET, T_FX_METEORS, T_FX_BLACK_HOLE, T_FX_ASTEROIDS, T_FX_ECLIPSE, T_FX_SOLAR, T_FX_PULSAR, T_FX_COMET, T_FX_MILKY, T_FX_SUPERNOVA, T_FX_EARTH, T_FX_CONSTELLATIONS, T_FX_DEEP_FIELD, T_FX_CYBER_CITY, T_FX_MOON_OCEAN, T_FX_FIREFLIES, T_FX_DUNES, T_FX_JELLYFISH, T_FX_DIGITAL_RAIN, T_FX_CIRCUIT, T_FX_SYNTHWAVE, T_FX_STORM, T_FX_KALEIDOSCOPE, T_FX_PIXEL_LAND, T_FX_FLOW_FIELD, T_FX_SAKURA, T_FX_GEARS, T_FX_N64_CUBES, T_FX_VOLCANO, T_FX_ISLANDS, T_FX_FIREWORKS, T_FX_CORAL_REEF, T_FX_SNOW_CABIN, T_FX_EQUALIZER, T_FX_AUTUMN, T_FX_GLASS_RAIN, T_FX_BOKEH_LIGHTS, T_FX_CITY_AIR, T_FX_DNA, T_FX_LOW_POLY, T_FX_NIGHT_TRAIN, T_FX_BALLOONS, T_FX_PORTAL, T_FX_MILKY_DESERT, T_FX_MILKY_LAKE, T_FX_MILKY_ARCH, T_FX_MILKY_CORE, T_FX_MILKY_TRAILS, T_FX_ANDROMEDA, T_FX_WHIRLPOOL, T_FX_SOMBRERO, T_FX_ELLIPTICAL, T_FX_BARRED, T_FX_COLLISION, T_FX_RING_GALAXY, T_FX_GAL_CLUSTER, T_FX_QUASAR, T_FX_MAGELLANIC, T_FX_PILLARS, T_FX_ORION, T_FX_CRAB, T_FX_HORSEHEAD, T_FX_HELIX, T_FX_RING_NEB, T_FX_CARINA, T_FX_BUTTERFLY, T_FX_LAGOON };
+                                            T_FX_INK, T_FX_HOLO, T_FX_FRACTAL, T_FX_BURST, T_FX_WARP, T_FX_PSP, T_FX_GALAXY, T_FX_COSMIC_NEBULA, T_FX_PLANET, T_FX_METEORS, T_FX_BLACK_HOLE, T_FX_ASTEROIDS, T_FX_ECLIPSE, T_FX_SOLAR, T_FX_PULSAR, T_FX_COMET, T_FX_MILKY, T_FX_SUPERNOVA, T_FX_EARTH, T_FX_CONSTELLATIONS, T_FX_DEEP_FIELD, T_FX_CYBER_CITY, T_FX_MOON_OCEAN, T_FX_FIREFLIES, T_FX_DUNES, T_FX_JELLYFISH, T_FX_DIGITAL_RAIN, T_FX_CIRCUIT, T_FX_SYNTHWAVE, T_FX_STORM, T_FX_KALEIDOSCOPE, T_FX_PIXEL_LAND, T_FX_FLOW_FIELD, T_FX_SAKURA, T_FX_GEARS, T_FX_N64_CUBES, T_FX_VOLCANO, T_FX_ISLANDS, T_FX_FIREWORKS, T_FX_CORAL_REEF, T_FX_SNOW_CABIN, T_FX_EQUALIZER, T_FX_AUTUMN, T_FX_GLASS_RAIN, T_FX_BOKEH_LIGHTS, T_FX_CITY_AIR, T_FX_DNA, T_FX_LOW_POLY, T_FX_NIGHT_TRAIN, T_FX_BALLOONS, T_FX_PORTAL, T_FX_MILKY_DESERT, T_FX_MILKY_LAKE, T_FX_MILKY_ARCH, T_FX_MILKY_CORE, T_FX_MILKY_TRAILS, T_FX_ANDROMEDA, T_FX_WHIRLPOOL, T_FX_SOMBRERO, T_FX_ELLIPTICAL, T_FX_BARRED, T_FX_COLLISION, T_FX_RING_GALAXY, T_FX_GAL_CLUSTER, T_FX_QUASAR, T_FX_MAGELLANIC, T_FX_PILLARS, T_FX_ORION, T_FX_CRAB, T_FX_HORSEHEAD, T_FX_HELIX, T_FX_RING_NEB, T_FX_CARINA, T_FX_BUTTERFLY, T_FX_LAGOON,
+                                            T_FX_GRAPHITE, T_FX_SILVER, T_FX_RIBBONS, T_FX_HALO, T_FX_STEEL, T_FX_PEARL, T_FX_GREY_BOKEH };
 // The order the effects are offered in (Interface > Background effect, left and right): by kind, not as they were
 // added (their numbers, Config::bgEffect, stay as saved):
 static const unsigned char s_fxOrder[BGFX_COUNT] = {
     BGFX_OFF,
+    BGFX_GRAPHITE, BGFX_SILVER, BGFX_RIBBONS, BGFX_HALO, BGFX_STEEL, BGFX_PEARL, BGFX_GREY_BOKEH,   // the Xbox 360's greys (LAIKA Launch's)
     BGFX_XMB, BGFX_PSP, BGFX_PS4_FLOW, BGFX_PS4_BOKEH, BGFX_N64_CUBES,   // consoles
     BGFX_WAVES, BGFX_PULSE, BGFX_RIPPLES, BGFX_SILK, BGFX_RAIN, BGFX_VORTEX, BGFX_SPIRAL, BGFX_ENERGY, BGFX_LIQUID, BGFX_PARTICLES, BGFX_SMOKE, BGFX_INK, BGFX_PRISM, BGFX_HOLO, BGFX_FRACTAL, BGFX_BURST, BGFX_WARP, BGFX_KALEIDOSCOPE, BGFX_FLOW_FIELD, BGFX_BOKEH_LIGHTS, BGFX_LOW_POLY, BGFX_PORTAL,   // abstract
     BGFX_GRID, BGFX_SYNTHWAVE, BGFX_HEX, BGFX_TOPO, BGFX_CIRCUIT, BGFX_DIGITAL_RAIN, BGFX_PIXEL_LAND, BGFX_EQUALIZER, BGFX_DNA, BGFX_GEARS, BGFX_CYBER_CITY,   // retro and technology
@@ -2370,8 +2422,10 @@ static void ui_from_config(const Config *c)
     s_videoFx = c->videoFx;
     s_videoOp = c->videoOpacity;
     s_hideHints = c->hideHints;
+    s_viewLock = c->viewLock;
     OnlineSetNotify(c->notify | (c->updateCheck ? 16 : 0));
     UiSetFont(c->uiFont);
+    UiSetZoom(c->uiZoom / 100.0f);
     paths_apply(c);
     UiSetWallpapers(ConfigPath(c, CONFIG_PATH_WALLS, "game"), c->wallCustom, c->wallFile, c->wallInterval, c->wallTransition >= 0 && c->wallTransition < UI_TRANS_COUNT ? c->wallTransition : 0,
                     c->wallDim, c->wallFit, c->wallShuffle);
@@ -2385,8 +2439,11 @@ static void ui_from_config(const Config *c)
         int width = c->borderWidth < 0 ? 0 : c->borderWidth > 4 ? 4 : c->borderWidth;
         for (i = 0; i < 3; i++)
             s_edgeRgb[i] = c->borderColor > 0 && c->borderColor <= FX_PALETTE_COUNT ? s_fxPalette[c->borderColor][i] : s_selColors[s_sel][0][i];
-        s_edgeOp = c->borderOpacity < 0 ? 0 : c->borderOpacity > 100 ? 100 : c->borderOpacity;
+        s_edgeOp = c->borderOpacity < 30 ? 30 : c->borderOpacity > 100 ? 100 : c->borderOpacity;   // (not under 30 since 12-25)
         s_edgeGlow = c->borderGlow >= 0 && c->borderGlow < GLOW_COUNT ? c->borderGlow : 0;
+        s_edgeCustom = c->borderColor > 0 && c->borderColor <= FX_PALETTE_COUNT;
+        s_edgeWidth = width;
+        s_panelOp = c->panelOpacity < 20 ? 20 : c->panelOpacity > 100 ? 100 : c->panelOpacity;
         if (c->panelColor > 0 && c->panelColor <= FX_PALETTE_COUNT)
             UiSetPanelColor(s_fxPalette[c->panelColor][0], s_fxPalette[c->panelColor][1], s_fxPalette[c->panelColor][2]);
         else UiSetPanelColor(-1, 0, 0);
@@ -2443,10 +2500,21 @@ static int s_gRowHiresDl = -1, s_gRowHiresPng = -1;
 static int hires_png_here(void);   // with HiresScanPacks
 static void hires_pack_dir(int k, char *dir, size_t size);   // ... and these two
 static int hires_active_index(const Config *c);
-enum { SCR_RES = 0, SCR_RES169, SCR_STRETCH, SCR_CAL, SCR_BRIGHT, SCR_COLOR, SCR_VSYNC, SCR_RESERVE };   // anti-flicker and the screen effect: Graphics
+enum { SCR_RES = 0, SCR_RES169, SCR_STRETCH, SCR_WSNATIVE, SCR_CAL, SCR_BRIGHT, SCR_COLOR, SCR_VSYNC, SCR_RESERVE };   // anti-flicker and the screen effect: Graphics
 // Brightness in the order the row steps through it (Config::brightness: 0 normal, 1-2 lighter, 3-4 darker).
 static const int s_brightOrder[5] = { 4, 3, 0, 1, 2 };
 static const int s_colorStyleLabels[8] = { T_NORMAL, T_CS_SATURATED, T_CS_VIVID, T_CS_BW, T_CS_SEPIA, T_CS_WARM, T_CS_COOL, T_CS_GREEN };   // the Screen page (SCR_CAL opens the calibration page below); B goes back, no row for it
+// The Screen page's rows (SCR_*) in their order: in game, "Native 16:9" only for a game that has its own.
+static int s_scrRows[12], s_scrCount;
+static char s_scrNoRow[64];   // the value of a row not shown
+static int scr_row(int id)
+{
+    int i;
+    for (i = 0; i < s_scrCount; i++)
+        if (s_scrRows[i] == id) return i;
+    return -1;
+}
+static char *scr_value(UiMenu *m, int id) { int r = scr_row(id); return r < 0 ? s_scrNoRow : m->value[r]; }
 enum { CAL_SIZE = 0, CAL_EDGES };   // the Image calibration page, opened from Screen > SCR_CAL; B goes back, no row for it
 
 
@@ -2501,6 +2569,7 @@ static int s_soundPage;
 static int s_systemPage;
 static int s_perGame;
 static int s_onlineGame;       // the game is played online (SettingsSetOnline): no V-Sync row
+static int s_wsGame = -1;      // the game played has a native 16:9 (SettingsSetWsGame): 1, 0 not, -1 no game (the ROM list)
 static char s_langPath[160];   // where a language change is kept (SettingsSetLangFile)
 // The save rows: in game only, after Controls - "this game only" (when the
 // game has a profile), then "all games". From the ROM list there are none:
@@ -2543,6 +2612,7 @@ static void levels_to_steps(Config *c)
 static void bar_value(char *out, int level) { sprintf(out, "\x03%d", level < 0 ? 0 : level > 100 ? 100 : level); }
 
 void SettingsSetOnline(int on) { s_onlineGame = on; }
+void SettingsSetWsGame(int ws, int hintText) { s_wsGame = ws; s_wsHint = ws > 0 ? hintText : 0; }
 
 void SettingsSetLangFile(const char *path)
 {
@@ -2577,6 +2647,7 @@ static void settings_values(UiMenu *m, const Config *c)
         // Background effect and Wallpapers show nothing here: both are chosen on their own pages (A), where the
         // choice shows. Other rows that open a page show their value plainly, without the "< >" of one changed in place.
         sprintf(m->value[I_FONT], "< %s >", UiFontName(c->uiFont));
+        sprintf(m->value[I_UIZOOM], "< %d %% >", c->uiZoom);
         sprintf(m->value[I_SELCOLOR], "< %s >", Tr(s_selLabels[c->selColor >= 0 && c->selColor < SEL_COLORS ? c->selColor : 0]));
         sprintf(m->value[I_SAVER], "%s", Tr(c->saverMode == SAVER_EFFECT ? T_BG_EFFECT : c->saverMode == SAVER_WALL ? T_WALLPAPERS :
                                                 c->saverMode == SAVER_LOGO ? T_SAVER_LOGO : c->saverMode == SAVER_CLOCK ? T_SAVER_CLOCK : T_OFF));
@@ -2588,6 +2659,7 @@ static void settings_values(UiMenu *m, const Config *c)
         if (s_browser) sprintf(m->value[I_HINTS], "%s", toggle(c->hideHints));
         if (s_browser) sprintf(m->value[I_STARTSCREEN], "< %s >", Tr(s_startScreenLabels[c->startScreen >= 0 && c->startScreen < 3 ? c->startScreen : 0]));
         if (s_browser) sprintf(m->value[I_SHOWNEWS], "%s", toggle(c->showNews));
+        if (s_browser) sprintf(m->value[I_VIEWLOCK], "%s", toggle(c->viewLock));
         if (s_browser) start_rom_text(c, m->value[I_STARTROM], sizeof(m->value[I_STARTROM]));
         return;
     }
@@ -2641,14 +2713,17 @@ static void settings_values(UiMenu *m, const Config *c)
     {
         const char *scr[9] = { Tr(T_SCREEN_NONE), Tr(T_SCANLINES), Tr(T_CRT), Tr(T_CRT_CURVED), Tr(T_LCD_GRID), Tr(T_LIGHT_SCANLINES), Tr(T_SCR_VIGNETTE), Tr(T_SCR_APERTURE), Tr(T_SCR_DOTS) };
         const char *br[5] = { Tr(T_NORMAL), Tr(T_LIGHTER), Tr(T_MUCH_LIGHTER), Tr(T_DARKER), Tr(T_MUCH_DARKER) };
-        res_value(m->value[SCR_RES], c, 0);
-        res_value(m->value[SCR_RES169], c, 1);
-        sprintf(m->value[SCR_STRETCH], "%s", toggle(!c->stretch));   // "16:9 by software": on = the wider 3D (stretch off)
-        bar_value(m->value[SCR_BRIGHT], c->brightLevel);
+        res_value(scr_value(m, SCR_RES), c, 0);
+        res_value(scr_value(m, SCR_RES169), c, 1);
+        // "16:9 by software": on = the wider 3D (stretch off); in a game with its own 16:9 and "Native 16:9" on,
+        // off (the native one is used: the two exclude each other there).
+        sprintf(scr_value(m, SCR_STRETCH), "%s", toggle(!c->stretch && !(s_wsGame > 0 && c->wsNative)));
+        sprintf(scr_value(m, SCR_WSNATIVE), "%s", toggle(c->wsNative));
+        bar_value(scr_value(m, SCR_BRIGHT), c->brightLevel);
         (void)br;
-        sprintf(m->value[SCR_COLOR], "< %s >", Tr(s_colorStyleLabels[c->colorStyle < 0 || c->colorStyle > 7 ? 0 : c->colorStyle]));
-        sprintf(m->value[SCR_VSYNC], "%s", toggle(c->vsync == 2));   // a switch: off, or the TV always waited for (the one-time "aggressive")
-        sprintf(m->value[SCR_RESERVE], "%s", toggle(c->frameReserve < 0 ? FrameReserveAuto() : c->frameReserve));   // left to the game: its profile's
+        sprintf(scr_value(m, SCR_COLOR), "< %s >", Tr(s_colorStyleLabels[c->colorStyle < 0 || c->colorStyle > 7 ? 0 : c->colorStyle]));
+        sprintf(scr_value(m, SCR_VSYNC), "%s", toggle(c->vsync == 2));   // a switch: off, or the TV always waited for (the one-time "aggressive")
+        sprintf(scr_value(m, SCR_RESERVE), "%s", toggle(c->frameReserve < 0 ? FrameReserveAuto() : c->frameReserve));   // left to the game: its profile's
         (void)scr;
         return;
     }
@@ -2732,6 +2807,7 @@ static void settings_interface(UiMenu *m, const Config *c)
     UiMenuClear(m, Tr(T_INTERFACE), Tr(T_FOOT_SELECT));
     UiMenuAdd(m, Tr(T_LANGUAGE), "");
     UiMenuAdd(m, Tr(T_FONT), "");
+    UiMenuAdd(m, Tr(T_UI_ZOOM), "");
     UiMenuAdd(m, Tr(T_SEL_COLOR), "");
     UiMenuAdd(m, Tr(T_BORDERS), "");
     UiMenuAdd(m, Tr(T_WALLPAPERS), "");
@@ -2750,11 +2826,13 @@ static void settings_interface(UiMenu *m, const Config *c)
         UiMenuAdd(m, Tr(T_NOTIFY), "");   // opens its page: no value shown
         UiMenuAdd(m, Tr(T_START_SCREEN), "");
         UiMenuAdd(m, Tr(T_SHOW_NEWS), "");
+        UiMenuAdd(m, Tr(T_VIEW_LOCK), "");
     }
     {
-        static const unsigned char icons[] = { UI_ICON_GLOBE, UI_ICON_SLIDERS, UI_ICON_PALETTE, UI_ICON_INTERFACE,
+        static const unsigned char icons[] = { UI_ICON_GLOBE, UI_ICON_SLIDERS, UI_ICON_SCREEN, UI_ICON_PALETTE, UI_ICON_INTERFACE,
                                                UI_ICON_FRAME, UI_ICON_SUN, UI_ICON_CLOCK, UI_ICON_LAYOUT, UI_ICON_LOAD, UI_ICON_GLOBE, UI_ICON_LIST,
-                                               UI_ICON_PLAY, UI_ICON_FRAME, UI_ICON_PLAY, UI_ICON_CONTROLS, UI_ICON_CHAT, UI_ICON_LAYOUT, UI_ICON_INFO };
+                                               UI_ICON_PLAY, UI_ICON_FRAME, UI_ICON_PLAY, UI_ICON_CONTROLS, UI_ICON_CHAT, UI_ICON_LAYOUT, UI_ICON_INFO,
+                                               UI_ICON_LAYOUT };
         UiMenuIcons(m, icons, sizeof(icons));
     }
     SkinScan();   // keeps the inline Skins picker below matching the game:\skins folder
@@ -2892,6 +2970,23 @@ static int interface_input(UiMenu *m, Config *c, WORD down)
     if (s_browser && m->sel == I_SHOWNEWS && (dir || (down & XINPUT_GAMEPAD_A)))
     {
         c->showNews = !c->showNews;
+        settings_values(m, c);
+        return SET_CHANGED;
+    }
+    if (s_browser && m->sel == I_VIEWLOCK && (dir || (down & XINPUT_GAMEPAD_A)))
+    {
+        c->viewLock = !c->viewLock;
+        s_viewLock = c->viewLock;
+        settings_values(m, c);
+        return SET_CHANGED;
+    }
+    if (m->sel == I_UIZOOM && dir)
+    {
+        // 80..110 % in steps of 5, round (the list of values is made by stepping right until it comes back), shown at
+        // once (the menu itself zooms) - not while that list is being made
+        const int z = c->uiZoom >= 80 && c->uiZoom <= 110 ? (c->uiZoom - 80) / 5 : 4;
+        c->uiZoom = 80 + (z + dir + 7) % 7 * 5;
+        if (!s_kodiSim) UiSetZoom(c->uiZoom / 100.0f);
         settings_values(m, c);
         return SET_CHANGED;
     }
@@ -3776,7 +3871,7 @@ static int border_input(UiMenu *m, Config *c, WORD down)
     case BP_OPACITY:
         if (!dir) return SET_NONE;
         c->borderOpacity += dir * 10;
-        if (c->borderOpacity < 0) c->borderOpacity = 0;
+        if (c->borderOpacity < 30) c->borderOpacity = 30;   // (12-25: an edge that can always be seen)
         if (c->borderOpacity > 100) c->borderOpacity = 100;
         break;
     case BP_WIDTH:
@@ -4950,21 +5045,23 @@ static void settings_screen(UiMenu *m, const Config *c)
     s_screenPage = 1;
     s_calPage = 0;   // rebuilding Screen (fresh, or back from Calibration): Calibration is definitely not showing
     UiMenuClear(m, Tr(T_SCREEN), Tr(T_FOOT_SELECT));
-    UiMenuAdd(m, Tr(T_RESOLUTION), "");
-    UiMenuAdd(m, Tr(T_RES_169), "");
-    UiMenuAdd(m, Tr(T_STRETCH), "");
-    UiMenuAdd(m, Tr(T_PIC_CAL), "");
-    UiMenuAdd(m, Tr(T_BRIGHTNESS), "");
-    UiMenuAdd(m, Tr(T_COLOR_STYLE), "");
-    if (!s_onlineGame)
     {
-        UiMenuAdd(m, Tr(T_VSYNC), "");   // online: every console on the clock (main.cpp)
-        UiMenuAdd(m, Tr(T_FRAME_RESERVE), "");   // (with V-Sync)
-    }
-    {
-        static const unsigned char icons[] = { UI_ICON_SCREEN, UI_ICON_SCREEN, UI_ICON_STRETCH, UI_ICON_CROSSHAIR, UI_ICON_SUN, UI_ICON_PALETTE, UI_ICON_VSYNC,
-                                               UI_ICON_STATES };
-        UiMenuIcons(m, icons, sizeof(icons));
+        static const int labels[] = { T_RESOLUTION, T_RES_169, T_STRETCH, T_WS_NATIVE, T_PIC_CAL, T_BRIGHTNESS, T_COLOR_STYLE, T_VSYNC,
+                                      T_FRAME_RESERVE };
+        static const unsigned char rowIcons[] = { UI_ICON_SCREEN, UI_ICON_SCREEN, UI_ICON_STRETCH, UI_ICON_SCREEN, UI_ICON_CROSSHAIR,
+                                                  UI_ICON_SUN, UI_ICON_PALETTE, UI_ICON_VSYNC, UI_ICON_STATES };
+        unsigned char icons[12];
+        int id;
+        s_scrCount = 0;
+        for (id = SCR_RES; id <= SCR_RESERVE; id++)
+        {
+            if (id == SCR_WSNATIVE && s_wsGame == 0) continue;   // in a game without its own 16:9
+            if ((id == SCR_VSYNC || id == SCR_RESERVE) && s_onlineGame) continue;   // online: every console on the clock (main.cpp)
+            icons[s_scrCount] = rowIcons[id];
+            s_scrRows[s_scrCount++] = id;
+            UiMenuAdd(m, Tr(labels[id]), "");
+        }
+        UiMenuIcons(m, icons, s_scrCount);
     }
     settings_values(m, c);
 }
@@ -4993,7 +5090,7 @@ static int screen_input(UiMenu *m, Config *c, WORD down)
         m->sel = S_ROW(S_SCREEN);
         return SET_NONE;
     }
-    if (m->sel == SCR_CAL && (down & XINPUT_GAMEPAD_A))
+    if (m->sel >= 0 && m->sel < s_scrCount && s_scrRows[m->sel] == SCR_CAL && (down & XINPUT_GAMEPAD_A))
     {
         settings_cal(m, c);
         return SET_NONE;
@@ -5001,11 +5098,15 @@ static int screen_input(UiMenu *m, Config *c, WORD down)
     if (dir || (down & XINPUT_GAMEPAD_A))
     {
         if (!dir) dir = 1;
-        switch (m->sel)
+        switch (m->sel >= 0 && m->sel < s_scrCount ? s_scrRows[m->sel] : -1)
         {
         case SCR_RES: res_step(c, 0, dir); break;
         case SCR_RES169: res_step(c, 1, dir); break;
-        case SCR_STRETCH: c->stretch = !c->stretch; break;
+        case SCR_STRETCH:
+            if (s_wsGame > 0 && c->wsNative) { c->wsNative = 0; c->stretch = 0; }   // on: the native 16:9 off (they exclude each other)
+            else c->stretch = !c->stretch;
+            break;
+        case SCR_WSNATIVE: c->wsNative = !c->wsNative; break;   // (on: the native one used, "16:9 by software" shown off)
         case SCR_BRIGHT:   // the bar, 5 at a time (50: as the console)
             c->brightLevel = (c->brightLevel < 0 || c->brightLevel > 100 ? 50 : c->brightLevel) + dir * 5;
             if (c->brightLevel < 0) c->brightLevel = 0;
@@ -5029,7 +5130,7 @@ static int cal_input(UiMenu *m, Config *c, WORD down)
     if (down & XINPUT_GAMEPAD_B)
     {
         settings_screen(m, c);
-        m->sel = SCR_CAL;
+        m->sel = scr_row(SCR_CAL);
         return SET_NONE;
     }
     if (m->sel == CAL_EDGES && (down & XINPUT_GAMEPAD_A))
@@ -7423,7 +7524,7 @@ static void update_relaunch(IDirect3DDevice9 *dev)
 // What is new in this version: NEWS_1..NEWS_COUNT (the menus' language), once after an update, in the ROM
 // list's card (news_card). Each release changes the NEWS_* texts (and NEWS_COUNT).
 #define NEWS_COUNT 5
-#define NEWS_SHOWN 0   // the novelties shown of those (3.6.4: none - only its fix, NEWS_NOTE_H, under the donations)
+#define NEWS_SHOWN 5   // the novelties shown of those (3.8: all five, on the card's first page)
 
 // ---- About ----
 // Settings > About (and X in the ROM browser and the in-game menu): three tabs,
@@ -8066,7 +8167,7 @@ void HiresPreviewScreen(IDirect3DDevice9 *dev, const Config *c)
 // A list in a panel: each language by its own name and its code; the title and
 // the button prompt follow the row under the cursor (no flags: a language is
 // not a country).
-#define LANG_ROW_H 52.0f
+#define LANG_ROW_H (LANG_COUNT > 8 ? 46.0f : 52.0f)   // (nine languages: a little closer to fit)
 #define LANG_PANEL_W 560.0f
 
 static int s_langAutoMs;
@@ -8105,8 +8206,8 @@ int LanguageScreen(IDirect3DDevice9 *dev, int initial, int firstStart)
             char code[8];
             int s = i == sel, k;
             {
-                // A small badge: a letter of its own (Ñ, Ä, Ç, ع, Ã, Я, È).
-                static const char *const mark[] = { "Aa", "\xC3\x91", "\xC3\x84", "\xC3\x87", "\xEF\xBB\x89", "\xC3\x83", "\xD0\xAF", "\xC3\x88" };
+                // A small badge: a letter of its own (Ñ, Ä, Ç, ع, Ã, Я, È, 中, 繁).
+                static const char *const mark[] = { "Aa", "\xC3\x91", "\xC3\x84", "\xC3\x87", "\xEF\xBB\x89", "\xC3\x83", "\xD0\xAF", "\xC3\x88", "\xE4\xB8\xAD", "\xE7\xB9\x81" };
                 const float bx = px + 58;
                 UiCircle(bx, ry, 17, s ? SEL_HI(255) : D3DCOLOR_ARGB(255, 52, 56, 72));
                 UiText(UI_BOLD, i == 0 ? 15 : 18, bx, ry, s ? D3DCOLOR_ARGB(255, 15, 16, 22) : UI_COL_TEXT2, i < (int)(sizeof(mark) / sizeof(mark[0])) ? mark[i] : "?", UI_CENTER);
@@ -8366,7 +8467,7 @@ static float intro_back(float x)
 }
 
 // The cubes forming behind Laika, `u` seconds after the jump, in the intro's `style`: rising from below (revealed
-// bottom to top, a light on the edge), dropping one by one (navy, the middle, green, a bounce each), drawn in light
+// bottom to top), dropping one by one (navy, the middle, green, a bounce each), drawn in light
 // then filled with their colours, or growing out from behind her. At `size` round (cx, my), times `fade`.
 #define INTRO_CUBES_AT 1.8f   // when they begin (Laika has arrived: 1.6)
 static void intro_cubes(int style, float u, float cx, float my, float size, float fade)
@@ -8377,12 +8478,7 @@ static void intro_cubes(int style, float u, float cx, float my, float size, floa
     if (style == INTRO_RISE)
     {
         const float r = wiz_ease(t / 0.9f), lift = (1 - r) * 48, top = 1 - r;
-        intro_part(cubes, cx, my, size, 0, top, 1, 1, top * size + lift, 0, D3DCOLOR_ARGB((int)(255 * fade), 255, 255, 255));
-        if (r > 0 && r < 1)
-        {
-            const float y = my - size * 0.5f + top * size + lift;
-            UiShadow(cx - size * 0.42f, y - 5, size * 0.84f, 10, 5, 14, D3DCOLOR_ARGB((int)(230 * fade), 200, 220, 255));
-        }
+        intro_part(cubes, cx, my, size, 0, top, 1, 1, top * size + lift, 0, D3DCOLOR_ARGB((int)(255 * fade), 255, 255, 255));   // (no light on the edge: it read as a white bar over Laika)
     }
     else if (style == INTRO_DROP)
     {
@@ -8442,18 +8538,22 @@ static int intro_pick(void)
 // "Loading..." under them when it takes long; then the jump to hyperspace - the stars stretch, Laika flies in alone
 // from their vanishing point, a flash as she arrives, the stars slow back to points - the logo's cubes forming behind
 // her (intro_cubes: one of four ways at random), a flash when whole, the name opening from its middle, and who made
-// it, small, at the bottom. A, B or START skip it once the list is loaded.
+// it, small, at the bottom; then the logo flies back to its place on the next screen (UiBrandFlyFrom). A, B or START
+// skip it once the list is loaded.
 #define INTRO_NAME_AT (INTRO_CUBES_AT + 1.3f)
-static void wiz_splash(IDirect3DDevice9 *dev)
+// style >= 0: that way (IntroGallery), else one at random. 1 when B ended it (the gallery stops), else 0.
+static int wiz_splash(IDirect3DDevice9 *dev, int style = -1)
 {
-    const float start = UiTime(), cx = UI_WIDTH * 0.5f, my = UI_HEIGHT * 0.5f - 50, waitMax = 8.0f, total = INTRO_NAME_AT + 2.4f;
-    const int style = intro_pick();
+    const float start = UiTime(), cx = UI_WIDTH * 0.5f, my = UI_HEIGHT * 0.5f - 50, waitMax = 8.0f, total = INTRO_NAME_AT + 1.5f;   // (soon after the name: the flight to the next screen ends it)
+    int quit = 0;
+    if (style < 0 || style >= INTRO_STYLES) style = intro_pick();
     static const unsigned char *const png[INTRO_PARTS] = { s_introLaikaPng, s_introCubesPng, s_introEdgesPng };
     static const u32 pngSize[INTRO_PARTS] = { sizeof(s_introLaikaPng), sizeof(s_introCubesPng), sizeof(s_introEdgesPng) };
-    float jumpAt = -1, last = start;
+    float jumpAt = -1, last = start, flySc = 0, flyOpen = 0;   // (how big Laika was and how open the name, for the way out)
     int loaded = s_splashLoad ? 0 : 1, i;
     UiInput in;
     s_splashShown = 1;
+    UiBrandFlyStop();   // (the gallery: the last intro's logo flies, not each one's)
     UiInputInit(&in);
     intro_stars_init(cx, my);
     for (i = 0; i < INTRO_PARTS; i++)
@@ -8467,7 +8567,7 @@ static void wiz_splash(IDirect3DDevice9 *dev)
     for (;;)
     {
         const float now = UiTime(), t = now - start, dt = now - last > 0.1f ? 0.1f : now - last;
-        float u, k, fade;
+        float u, k, fade, shown;
         WORD down = UiInputPoll(&in);
         last = now;
         if (!loaded) loaded = s_splashLoad(dev) || t >= waitMax;   // never stuck on a picture that does not come
@@ -8477,8 +8577,13 @@ static void wiz_splash(IDirect3DDevice9 *dev)
             xb_audio_ui_sound(XB_SFX_LAUNCH);
         }
         u = jumpAt < 0 ? -1.0f : t - jumpAt;
-        if (u >= total || (jumpAt >= 0 && (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)))) break;
-        fade = (t < 0.35f ? t / 0.35f : 1.0f) * (u > total - 0.4f ? (total - u) / 0.4f : 1.0f);
+        if (u >= total || (jumpAt >= 0 && (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START))))
+        {
+            quit = (down & XINPUT_GAMEPAD_B) != 0;
+            break;
+        }
+        shown = t < 0.35f ? t / 0.35f : 1.0f;   // the logo stays to the end: it flies to the next screen's (UiBrandFlyFrom)
+        fade = shown * (u > total - 0.4f ? (total - u) / 0.4f : 1.0f);
         dev->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 2, 2, 8), 1.0f, 0);
         UiBegin(dev);
         {
@@ -8498,11 +8603,13 @@ static void wiz_splash(IDirect3DDevice9 *dev)
         if (k > 0)
         {
             const float b = u - 1.6f, sc = 0.03f + 0.97f * k + (b > 0 && b < 0.4f ? 0.04f * sinf(b / 0.4f * 3.1416f) : 0.0f);
-            const float al = (k * 2 > 1 ? 1 : k * 2) * fade;
+            const float al = (k * 2 > 1 ? 1 : k * 2) * shown;
+            flySc = sc;
+            flyOpen = wiz_ease((u - INTRO_NAME_AT) / 0.7f);
             UiShadow(cx - 130 * sc, my - 120 * sc, 260 * sc, 240 * sc, 120 * sc, 60, D3DCOLOR_ARGB((int)(140 * k * fade), 110, 80, 230));
             if (s_introPart[INTRO_LAIKA] && s_introPart[INTRO_CUBES])
             {
-                intro_cubes(style, u, cx, my, INTRO_MARK * sc, fade);
+                intro_cubes(style, u, cx, my, INTRO_MARK * sc, shown);
                 intro_part(s_introPart[INTRO_LAIKA], cx, my, INTRO_MARK * sc, 0, 0, 1, 1, 0, 0, D3DCOLOR_ARGB((int)(255 * al), 255, 255, 255));
                 intro_logo(cx, my, sc, wiz_ease((u - INTRO_NAME_AT) / 0.7f), al, 0);
             }
@@ -8522,7 +8629,7 @@ static void wiz_splash(IDirect3DDevice9 *dev)
         }
         {
             // who made it, at the bottom, after the name
-            const float ca = wiz_ease((u - INTRO_NAME_AT - 0.6f) / 0.8f) * fade;
+            const float ca = wiz_ease((u - INTRO_NAME_AT - 0.3f) / 0.6f) * fade;
             if (ca > 0)
             {
                 static const char who[] = "ErickAguirreD";
@@ -8546,6 +8653,20 @@ static void wiz_splash(IDirect3DDevice9 *dev)
     }
     for (i = 0; i < INTRO_PARTS; i++)
         if (s_introPart[i]) { UiImageRelease(dev, s_introPart[i]); s_introPart[i] = NULL; }
+    // the way out, as LAIKA Launch's: the logo back to its place on the next screen (its first frames: UiEnd)
+    if (flySc > 0) UiBrandFlyFrom(cx, my, INTRO_MARK * flySc, cx, my + INTRO_NAME_DY * flySc, INTRO_NAME_W * flySc, flyOpen);
+    return quit;
+}
+
+// Every way of the intro, one after another (the home's Intros tile): A or START goes on to the next, B stops.
+static void IntroGallery(IDirect3DDevice9 *dev)
+{
+    int (*load)(IDirect3DDevice9 *) = s_splashLoad;
+    int k;
+    s_splashLoad = NULL;   // (nothing to load behind them)
+    for (k = 0; k < INTRO_STYLES; k++)
+        if (wiz_splash(dev, k)) break;
+    s_splashLoad = load;
 }
 
 // Leaving LAIKA 64 (main.cpp, before the dashboard): the intro the other way round - the name closing, the mark
@@ -9159,7 +9280,7 @@ static void wiz_page(const WizState *w, int page, float ox, float a)
         wiz_heading(ox, a, TrIn(w->lang, T_WIZ_LANG_TITLE), TrIn(w->lang, T_WIZ_LANG_SUB));
         for (i = 0; i < LANG_COUNT; i++)
         {
-            float ry = 262.0f + i * 44, rx = WIZ_X + ox;
+            float ry = 262.0f + i * (LANG_COUNT > 9 ? 38 : LANG_COUNT > 8 ? 40 : 44), rx = WIZ_X + ox;
             int s = i == w->lang;
             if (s) selection_bar(rx - 14, ry, 520, 40);
             UiText(s ? UI_BOLD : UI_REGULAR, 21, rx + 14, ry + 20, UiAlpha(s ? UI_COL_TEXT : UI_COL_TEXT2, a), TrIn(i, T_LANG_NAME), UI_LEFT);
@@ -10294,10 +10415,22 @@ static void version_split(const char *name, char *title, size_t tsize, char *ver
 
 // A game's name on a line from (x, cy) at most `w` wide: its version apart in a small green pill at the right end,
 // never cut; the rest cut if it does not fit. `fmt`: its words around it ("Playing %s"), or NULL.
-static void online_game_line(float x, float cy, float w, int size, const char *fmt, const char *name, D3DCOLOR col)
+// What a player plays, marked (xb_game_marks.h, proto_insignias_rojo): LAIKA 64's cube, the Xbox 360's ring of light, Laika
+// for LAIKA Launch itself. Its width (0: none). Drawn `h` high, its middle at cy.
+enum { GAME_MARK_L64 = 0, GAME_MARK_X360, GAME_MARK_LAUNCH, GAME_MARKS };
+static int game_mark_of(const char *status, int plat) { return !strcmp(status, "LAIKA Launch") ? GAME_MARK_LAUNCH : plat == 1 ? GAME_MARK_X360 : GAME_MARK_L64; }
+static float game_mark_draw(int mark, float x, float cy, float h);   // (with the avatars' device, below)
+
+// plat >= 0 (the lobby's players, whose platform the server tells): the mark first, then the game's name alone.
+static void online_game_line(float x, float cy, float w, int size, const char *fmt, const char *name, D3DCOLOR col, int plat = -1)
 {
     char title[96], ver[24], shown[200], fit[200];
     float pw = 0;
+    if (plat >= 0)
+    {
+        const float mw = game_mark_draw(game_mark_of(name, plat), x, cy, size * 1.5f);
+        if (mw > 0) { x += mw + 5; w -= mw + 5; fmt = NULL; }
+    }
     version_split(name, title, sizeof(title), ver, sizeof(ver));
     if (ver[0])
     {
@@ -11989,7 +12122,8 @@ static int packs_game_step(const std::vector<PackRow> &rows, int from, int dir)
 #define STORE_SHOWN 5
 #define STORE_ROW_H 150.0f
 #define STORE_BOTTOM 664.0f   // nothing drawn under this (the footer's line)
-enum { SR_FEATURED = 0, SR_MINE, SR_INSTALLED, SR_GAMES, SR_ALL, SR_COUNT };
+enum { SR_FEATURED = 0, SR_MINE, SR_INSTALLED, SR_NEW, SR_GAMES, SR_ALL, SR_COUNT };   // (SR_NEW: the catalog's last ones, 12-25)
+#define STORE_NEW 6
 
 // The packs' pictures, shared by the store's screens: textures by catalog index (asked for as they come into view, two
 // made a frame at most), and each one's size. Only a texture made counts against the two: one still downloading, or one
@@ -12317,7 +12451,7 @@ static void packs_screen(IDirect3DDevice9 *dev, Config *c)
     std::vector<int> row[SR_COUNT];      // catalog indexes; SR_GAMES: a pack of each game (its romName the game)
     std::vector<std::string> games;      // SR_GAMES' games
     std::map<std::string, int> perGame;  // how many packs each game has
-    int colSel[SR_COUNT] = { 0, 0, 0, 0, 0 }, first[SR_COUNT] = { 0, 0, 0, 0, 0 }, r = 0, k;
+    int colSel[SR_COUNT] = { 0 }, first[SR_COUNT] = { 0 }, r = SR_MINE, k, zone = 0, featured = -1;   // zone: 0 the sections, 1 the featured, 2 the grid
     float scroll = 0;
     const float openAt = UiTime();
     if (n <= 0) return;
@@ -12341,6 +12475,7 @@ static void packs_screen(IDirect3DDevice9 *dev, Config *c)
                 row[SR_ALL].push_back(k);
                 if (mine.count(e->romName)) row[SR_MINE].push_back(k);
                 if (here[k].installed) row[SR_INSTALLED].push_back(k);
+                if (k >= n - STORE_NEW) row[SR_NEW].push_back(k);
                 if (!perGame[e->romName]++) games.push_back(e->romName);
             }
             std::sort(row[SR_ALL].begin(), row[SR_ALL].end(), store_pack_less);
@@ -12357,16 +12492,24 @@ static void packs_screen(IDirect3DDevice9 *dev, Config *c)
                     if (!strcmp(HiresPackAt(j)->romName, games[k].c_str())) pick = j;
                 row[SR_GAMES].push_back(pick);
             }
-            // the featured pack: one with its picture, for the player's games and not installed, else any not installed
-            for (k = 0; k < (int)row[SR_MINE].size() && (here[row[SR_MINE][k]].installed || !HiresPackAt(row[SR_MINE][k])->image); k++) {}
-            if (k < (int)row[SR_MINE].size()) row[SR_FEATURED].push_back(row[SR_MINE][k]);
-            else
+            // the featured pack (12-25): one at random among those with a picture, once a visit - the player's games'
+            // not installed first, else any not installed, else any
+            if (featured < 0)
             {
-                for (k = 0; k < (int)row[SR_ALL].size() && (here[row[SR_ALL][k]].installed || !HiresPackAt(row[SR_ALL][k])->image); k++) {}
-                if (k == (int)row[SR_ALL].size())
-                    for (k = 0; k < (int)row[SR_ALL].size() && !HiresPackAt(row[SR_ALL][k])->image; k++) {}   // (all installed: any with its picture)
-                row[SR_FEATURED].push_back(k < (int)row[SR_ALL].size() ? row[SR_ALL][k] : row[SR_ALL][0]);
+                std::vector<int> pool;
+                int pass;
+                for (pass = 0; pass < 3 && pool.empty(); pass++)
+                    for (k = 0; k < n; k++)
+                    {
+                        const HiresPackEntry *e = HiresPackAt(k);
+                        if (!e->image) continue;
+                        if (pass == 0 && (here[k].installed || !mine.count(e->romName))) continue;
+                        if (pass == 1 && here[k].installed) continue;
+                        pool.push_back(k);
+                    }
+                featured = pool.empty() ? 0 : pool[GetTickCount() % pool.size()];
             }
+            row[SR_FEATURED].push_back(featured);
             for (k = 0; k < SR_COUNT; k++)
                 if (colSel[k] >= (int)row[k].size()) colSel[k] = row[k].empty() ? 0 : (int)row[k].size() - 1;
         }
@@ -12374,138 +12517,165 @@ static void packs_screen(IDirect3DDevice9 *dev, Config *c)
         xb_audio_ui_sound(XB_SFX_OPEN);
         for (;;)
         {
+            // (proto_tienda A, 12-25) the sections as tiles on the left; on the right a featured pack big (at random, with
+            // its picture) over a grid of cards three a row - each its picture, name, game, author, size and state
+            static const int secs[5] = { SR_MINE, SR_INSTALLED, SR_NEW, SR_GAMES, SR_ALL };
+            static const int secName[5] = { T_STORE_FOR_YOU, T_STORE_INSTALLED, T_STORE_NEW, T_STORE_BY_GAME, T_STORE_ALL };
+            static const D3DCOLOR secTop[5] = { D3DCOLOR_ARGB(255, 58, 120, 210), D3DCOLOR_ARGB(255, 40, 150, 90), D3DCOLOR_ARGB(255, 200, 120, 30),
+                                                D3DCOLOR_ARGB(255, 110, 80, 190), D3DCOLOR_ARGB(255, 60, 70, 96) };
+            static const D3DCOLOR secBot[5] = { D3DCOLOR_ARGB(255, 40, 90, 165), D3DCOLOR_ARGB(255, 26, 112, 64), D3DCOLOR_ARGB(255, 160, 90, 20),
+                                                D3DCOLOR_ARGB(255, 80, 56, 150), D3DCOLOR_ARGB(255, 42, 48, 68) };
+            const float GX = 346, GW = 854, CW = (GW - 24) / 3, CH = 204, FY = 100, FH = 150, GY0 = FY + FH + 16;
             WORD down = UiInputPoll(&in);
-            int cur, rr;
-            float ry;
-            sp.asks = 0;
-            if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START)) goto done;
-            if (row[r].empty()) r = SR_ALL;
-            if (down & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
+            int si, cnt, cols = 3, rowsAll, sel, cur = -1, i;
+            sp.asks = 0;   // (two pictures made a frame: counted afresh each one - left out, only the first two ever came, 12-25)
+            if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START))
             {
-                // the row above or below (the empty ones skipped)
-                const int dir = (down & (XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_RIGHT_SHOULDER)) ? 1 : -1;
-                int to = r + dir;
-                while (to >= 0 && to < SR_COUNT && row[to].empty()) to += dir;
-                if (to >= 0 && to < SR_COUNT) { r = to; xb_audio_ui_sound(XB_SFX_MOVE); }
+                if (zone == 2 || zone == 1) { zone = 0; xb_audio_ui_sound(XB_SFX_BACK); }
+                else goto done;
+                down = 0;
             }
-            if ((down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) && (int)row[r].size() > 1)
+            for (si = 0; si < 5 && secs[si] != r; si++) {}
+            if (si == 5) { si = 0; r = secs[0]; }
+            cnt = (int)row[r].size();
+            if (colSel[r] >= cnt) colSel[r] = cnt ? cnt - 1 : 0;
+            sel = colSel[r];
+            if (down & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
             {
-                const int dir = (down & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1;
-                colSel[r] = (colSel[r] + dir + (int)row[r].size()) % (int)row[r].size();
-                xb_audio_ui_sound(XB_SFX_MOVE);
+                si = (si + ((down & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : 4)) % 5;
+                r = secs[si];
+                xb_audio_ui_sound(XB_SFX_TAB);
+                continue;
             }
-            cur = row[r][colSel[r]];
-            if (down & XINPUT_GAMEPAD_A)
+            if (zone == 0)
             {
-                if (r == SR_GAMES) store_game(dev, c, &sp, here, games[colSel[r]].c_str());
-                else store_pack(dev, c, &sp, here, cur);
-                break;   // the rows again
+                if (down & XINPUT_GAMEPAD_DPAD_UP) { si = (si + 4) % 5; r = secs[si]; xb_audio_ui_sound(XB_SFX_MOVE); }
+                if (down & XINPUT_GAMEPAD_DPAD_DOWN) { si = (si + 1) % 5; r = secs[si]; xb_audio_ui_sound(XB_SFX_MOVE); }
+                if (down & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_A)) { zone = cnt ? 2 : 1; xb_audio_ui_sound(XB_SFX_MOVE); }
             }
-            for (rr = 1; rr < SR_COUNT; rr++)
+            else if (zone == 1)
             {
-                if (colSel[rr] < first[rr]) first[rr] = colSel[rr];
-                if (colSel[rr] >= first[rr] + STORE_SHOWN) first[rr] = colSel[rr] - STORE_SHOWN + 1;
+                if (down & XINPUT_GAMEPAD_DPAD_LEFT) { zone = 0; xb_audio_ui_sound(XB_SFX_MOVE); }
+                if ((down & XINPUT_GAMEPAD_DPAD_DOWN) && cnt) { zone = 2; xb_audio_ui_sound(XB_SFX_MOVE); }
+                if (down & XINPUT_GAMEPAD_A) { store_pack(dev, c, &sp, here, featured); break; }
+                if ((down & XINPUT_GAMEPAD_Y) && here[featured].installed) store_use(c, here, featured);
             }
+            else if (cnt)
             {
-                // The rows' place: the banner on top, then each row; the one picked kept above the footer.
-                float want = 0, at = 72 + 150 + 18;
-                for (rr = 1; rr < SR_COUNT; rr++)
+                if (down & XINPUT_GAMEPAD_DPAD_LEFT) { if (sel % cols == 0) zone = 0; else sel--; xb_audio_ui_sound(XB_SFX_MOVE); }
+                if ((down & XINPUT_GAMEPAD_DPAD_RIGHT) && sel + 1 < cnt && sel % cols < cols - 1) { sel++; xb_audio_ui_sound(XB_SFX_MOVE); }
+                if (down & XINPUT_GAMEPAD_DPAD_UP) { if (sel < cols) zone = 1; else sel -= cols; xb_audio_ui_sound(XB_SFX_MOVE); }
+                if ((down & XINPUT_GAMEPAD_DPAD_DOWN) && sel + cols < cnt) { sel += cols; xb_audio_ui_sound(XB_SFX_MOVE); }
+                else if ((down & XINPUT_GAMEPAD_DPAD_DOWN) && sel / cols < (cnt - 1) / cols) { sel = cnt - 1; xb_audio_ui_sound(XB_SFX_MOVE); }
+                colSel[r] = sel;
+                cur = row[r][sel];
+                if (down & XINPUT_GAMEPAD_A)
                 {
-                    if (row[rr].empty()) continue;
-                    if (rr == r && at + 130 > STORE_BOTTOM) want = at + 130 - STORE_BOTTOM;
-                    at += STORE_ROW_H;
+                    if (r == SR_GAMES) store_game(dev, c, &sp, here, games[sel].c_str());
+                    else store_pack(dev, c, &sp, here, cur);
+                    break;   // the rows again
                 }
-                scroll += (want - scroll) * 0.25f;
+                if ((down & XINPUT_GAMEPAD_Y) && r != SR_GAMES && here[cur].installed) store_use(c, here, cur);
+            }
+            // (the section may have changed above: its own count and pick - the one before's drew past this one's end, 12-25)
+            for (si = 0; si < 5 && secs[si] != r; si++) {}
+            cnt = (int)row[r].size();
+            if (colSel[r] >= cnt) colSel[r] = cnt ? cnt - 1 : 0;
+            sel = colSel[r];
+            if (!cnt && zone == 2) zone = 1;
+            rowsAll = (cnt + cols - 1) / cols;
+            {
+                // the grid's first row shown: the picked one kept in view (two rows and a half fit under the featured)
+                const int srow = sel / cols;
+                if (srow < first[r]) first[r] = srow;
+                if (srow > first[r] + 1) first[r] = srow - 1;
+                if (first[r] > 0 && first[r] > rowsAll - 2) first[r] = rowsAll - 2 > 0 ? rowsAll - 2 : 0;
             }
             dev->Clear(0, NULL, D3DCLEAR_TARGET, UI_COL_BG_BOTTOM, 1.0f, 0);
             UiBegin(dev);
             UiBackdrop();
             browser_effect();
-            UiText(UI_BOLD, 24, 48, 44, UI_COL_TEXT, Tr(T_HIRES_SECTION), UI_LEFT);
             {
                 const float a = ease_out((UiTime() - openAt) / 0.3f);
-                const float x0 = 48, bw = UI_WIDTH - 96;
                 char fit[200], line[200];
-                // the featured one (the banner and the rows cut at the title and the footer: a row half in view is
-                // drawn half - one that did not fit whole was not drawn at all, the rows under Installed gone)
-                UiClip(0, 56, UI_WIDTH, STORE_BOTTOM - 56);
-                ry = 72 - scroll;
-                if (ry + 150 > 56)
                 {
-                    const int f = row[SR_FEATURED][0];
-                    const HiresPackEntry *e = HiresPackAt(f);
-                    int pw = 0, ph = 0, s;
-                    IDirect3DTexture9 *t = store_pic(dev, &sp, f, &pw, &ph);
-                    if (t) UiImageFill(t, x0, ry, bw, 150, 14, (float)pw, (float)ph, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a));
-                    else UiRoundRect(x0, ry, bw, 150, 14, UiAlpha(D3DCOLOR_ARGB(255, 50, 60, 130), a), UiAlpha(D3DCOLOR_ARGB(255, 100, 50, 150), a));
-                    // the words' shade: across the whole banner, dark on the left, fading out to the right
-                    for (s = 0; s < 32; s++)
-                    {
-                        const float sx = x0 + 14 + (bw - 28) * s / 32.0f, sw = (bw - 28) / 32.0f + 1;
-                        const float tt = s / 31.0f, al = 40 + 185 * powf(1.0f - tt, 1.4f);
-                        UiRect(sx, ry, sw, 150, UiAlpha(D3DCOLOR_ARGB((int)al, 10, 12, 24), a));
-                    }
-                    UiRoundRect(x0, ry, 15, 150, 14, UiAlpha(D3DCOLOR_ARGB(225, 10, 12, 24), a), UiAlpha(D3DCOLOR_ARGB(225, 10, 12, 24), a));
-                    UiRoundRect(x0 + bw - 15, ry, 15, 150, 14, UiAlpha(D3DCOLOR_ARGB(40, 10, 12, 24), a), UiAlpha(D3DCOLOR_ARGB(40, 10, 12, 24), a));
-                    UiText(UI_BOLD, 12, x0 + 28, ry + 30, UiAlpha(D3DCOLOR_ARGB(255, 255, 196, 70), a), Tr(T_STORE_FEATURED), UI_LEFT);
-                    UiTextFit(UI_BOLD, 30, bw * 0.6f, e->title, fit, sizeof(fit));
-                    UiText(UI_BOLD, 30, x0 + 28, ry + 64, UiAlpha(UI_COL_TEXT, a), fit, UI_LEFT);
-                    _snprintf(line, sizeof(line) - 1, e->author[0] ? "%s  -  %s" : "%s", HiresGameName(e->romName), e->author);
+                    // the title, how many are installed
+                    const float tw = UiText(UI_REGULAR, 30, 80, 52, UI_COL_TEXT, Tr(T_HIRES_SECTION), UI_LEFT);
+                    _snprintf(line, sizeof(line) - 1, Tr(T_STORE_SUB_INSTALLED), (int)row[SR_INSTALLED].size());
                     line[sizeof(line) - 1] = 0;
-                    UiTextFit(UI_REGULAR, 14, bw * 0.6f, line, fit, sizeof(fit));
-                    UiText(UI_REGULAR, 14, x0 + 28, ry + 96, UiAlpha(UI_COL_TEXT2, a), fit, UI_LEFT);
-                    {
-                        const char *lab = Tr(T_STORE_VIEW);
-                        const float pw2 = UiTextWidth(UI_BOLD, 13, lab) + 50;
-                        UiRoundRect(x0 + 28, ry + 112, pw2, 26, 13, UiAlpha(D3DCOLOR_ARGB(255, 160, 120, 245), a), UiAlpha(D3DCOLOR_ARGB(255, 160, 120, 245), a));
-                        UiText(UI_BOLD, 12, x0 + 44, ry + 125, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a), "A", UI_CENTER);
-                        UiText(UI_BOLD, 13, x0 + 58, ry + 125, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a), lab, UI_LEFT);
-                    }
-                    if (r == SR_FEATURED) UiRoundRing(x0 - 3, ry - 3, bw + 6, 156, 16, 3.0f, SEL_RING(selection_pulse()));
+                    UiText(UI_REGULAR, 15, 80 + tw + 24, 56, UI_COL_TEXT2, line, UI_LEFT);
                 }
-                // the rows (never under the footer)
-                ry = 72 + 150 + 18 - scroll;
-                for (rr = 1; rr < SR_COUNT; rr++)
+                for (i = 0; i < 5; i++)
                 {
-                    static const int names[SR_COUNT] = { 0, T_STORE_FOR_YOU, T_STORE_INSTALLED, T_STORE_BY_GAME, T_STORE_ALL };
-                    int i;
-                    if (row[rr].empty()) continue;
-                    if (ry + 130 > 56 && ry - 12 < STORE_BOTTOM)
+                    // the sections: tiles in their colours, how many each holds
+                    const float ty = 100 + i * 104.0f, th = 94;
+                    UiRoundRect(80, ty, 250, th, 0, UiAlpha(secTop[i], a), UiAlpha(secBot[i], a));
+                    UiTextFit(UI_BOLD, 18, 220, Tr(secName[i]), fit, sizeof(fit));
+                    UiText(UI_BOLD, 18, 96, ty + th - 38, UiAlpha(UI_COL_TEXT, a), fit, UI_LEFT);
+                    _snprintf(line, sizeof(line) - 1, Tr(secs[i] == SR_GAMES ? T_STORE_N_GAMES : T_STORE_N_PACKS), (int)row[secs[i]].size());
+                    line[sizeof(line) - 1] = 0;
+                    UiText(UI_REGULAR, 13, 96, ty + th - 16, UiAlpha(D3DCOLOR_ARGB(255, 230, 236, 246), a), line, UI_LEFT);
+                    if (i == si) UiRoundRing(76, ty - 4, 258, th + 8, 0, zone == 0 ? 4.0f : 2.0f, zone == 0 ? D3DCOLOR_ARGB(255, 255, 255, 255) : D3DCOLOR_ARGB(150, 255, 255, 255));
+                }
+                {
+                    // the featured: its picture sharp on the right (never stretched across), its words on the left
+                    const HiresPackEntry *e = HiresPackAt(featured);
+                    const float px = GX + GW * 0.42f, pwid = GX + GW - px;
+                    int pw = 0, ph = 0;
+                    IDirect3DTexture9 *tx = store_pic(dev, &sp, featured, &pw, &ph);
+                    UiRoundRect(GX, FY, GW, FH, 0, UiAlpha(D3DCOLOR_ARGB(255, 34, 38, 54), a), UiAlpha(D3DCOLOR_ARGB(255, 24, 27, 39), a));
+                    if (tx) UiImageFill(tx, px, FY, pwid, FH, 0, (float)pw, (float)ph, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a));
+                    UiText(UI_BOLD, 12, GX + 22, FY + 26, UiAlpha(D3DCOLOR_ARGB(255, 255, 196, 70), a), Tr(T_STORE_FEATURED), UI_LEFT);
+                    UiTextFit(UI_BOLD, 26, GW * 0.42f - 40, e->title, fit, sizeof(fit));
+                    UiText(UI_BOLD, 26, GX + 22, FY + 58, UiAlpha(UI_COL_TEXT, a), fit, UI_LEFT);
+                    UiTextFit(UI_REGULAR, 15, GW * 0.42f - 40, HiresGameName(e->romName), fit, sizeof(fit));
+                    UiText(UI_REGULAR, 15, GX + 22, FY + 86, UiAlpha(UI_COL_TEXT2, a), fit, UI_LEFT);
+                    UiTextFit(UI_REGULAR, 13, GW * 0.42f - 40, e->author, fit, sizeof(fit));
+                    UiText(UI_REGULAR, 13, GX + 22, FY + 108, UiAlpha(UI_COL_TEXT3, a), fit, UI_LEFT);
+                    UiFooter(GX + 22, FY + FH - 20, Tr(T_STORE_FEAT_FOOT));
+                    if (zone == 1) UiRoundRing(GX - 4, FY - 4, GW + 8, FH + 8, 0, 4.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+                }
+                UiClip(GX - 6, GY0 - 6, GW + 12, STORE_BOTTOM - GY0 + 2);
+                for (i = first[r] * cols; i < cnt && i < (first[r] + 3) * cols; i++)
+                {
+                    // the cards: the picture, then name, game (or how many packs), author and size
+                    const int pk = row[r][i], on = zone == 2 && i == sel;
+                    const HiresPackEntry *e = HiresPackAt(pk);
+                    const float cx = GX + (i % cols) * (CW + 12), cy = GY0 + (i / cols - first[r]) * (CH + 12);
+                    UiRoundRect(cx, cy, CW, CH, 0, UiAlpha(D3DCOLOR_ARGB(255, 40, 45, 60), a), UiAlpha(D3DCOLOR_ARGB(255, 30, 33, 46), a));
+                    store_card(dev, &sp, here, pk, cx, cy, CW, 118, NULL, 0, a);
+                    if (r == SR_GAMES)
                     {
-                        UiText(UI_BOLD, 17, x0, ry, UiAlpha(UI_COL_TEXT, a), Tr(names[rr]), UI_LEFT);
-                        _snprintf(line, sizeof(line) - 1, "%d", (int)row[rr].size());
+                        UiTextFit(UI_BOLD, 16, CW - 24, HiresGameName(games[i].c_str()), fit, sizeof(fit));
+                        UiText(UI_BOLD, 16, cx + 12, cy + 140, UiAlpha(UI_COL_TEXT, a), fit, UI_LEFT);
+                        _snprintf(line, sizeof(line) - 1, Tr(T_STORE_GAME_PACKS), perGame[games[i]]);
                         line[sizeof(line) - 1] = 0;
-                        UiText(UI_REGULAR, 13, x0 + UiTextWidth(UI_BOLD, 17, Tr(names[rr])) + 10, ry, UiAlpha(UI_COL_TEXT3, a), line, UI_LEFT);
-                        for (i = first[rr]; i < (int)row[rr].size() && i < first[rr] + STORE_SHOWN; i++)
-                        {
-                            const int pk = row[rr][i], on = rr == r && i == colSel[rr];
-                            const float cx = x0 + (i - first[rr]) * STORE_STEP, cy = ry + 16;
-                            if (rr == SR_GAMES)
-                            {
-                                // a game: its picture darkened, its name and how many packs
-                                store_card(dev, &sp, here, pk, cx, cy, STORE_CARD_W, STORE_CARD_H, NULL, 0, a);
-                                UiRoundRect(cx, cy, STORE_CARD_W, STORE_CARD_H, 8, UiAlpha(D3DCOLOR_ARGB(160, 10, 12, 24), a), UiAlpha(D3DCOLOR_ARGB(160, 10, 12, 24), a));
-                                UiTextFit(UI_BOLD, 16, STORE_CARD_W - 16, HiresGameName(games[i].c_str()), fit, sizeof(fit));
-                                UiText(UI_BOLD, 16, cx + STORE_CARD_W * 0.5f, cy + 38, UiAlpha(UI_COL_TEXT, a), fit, UI_CENTER);
-                                _snprintf(line, sizeof(line) - 1, Tr(T_STORE_GAME_PACKS), perGame[games[i]]);
-                                line[sizeof(line) - 1] = 0;
-                                UiText(UI_REGULAR, 13, cx + STORE_CARD_W * 0.5f, cy + 62, UiAlpha(UI_COL_TEXT2, a), line, UI_CENTER);
-                                if (on) UiRoundRing(cx - 3, cy - 3, STORE_CARD_W + 6, STORE_CARD_H + 6, 10, 3.0f, SEL_RING(selection_pulse()));
-                            }
-                            else
-                            {
-                                const HiresPackEntry *e = HiresPackAt(pk);
-                                store_card(dev, &sp, here, pk, cx, cy, STORE_CARD_W, STORE_CARD_H, e->title, on, a);
-                            }
-                        }
-                        if (first[rr] > 0) icon_tri(x0 - 18, ry + 16 + STORE_CARD_H * 0.5f, 9, 3, UI_COL_TEXT3);
-                        if (first[rr] + STORE_SHOWN < (int)row[rr].size()) icon_tri(x0 + bw + 14, ry + 16 + STORE_CARD_H * 0.5f, 9, 1, UI_COL_TEXT3);
+                        UiText(UI_REGULAR, 13, cx + 12, cy + 164, UiAlpha(UI_COL_TEXT2, a), line, UI_LEFT);
                     }
-                    ry += STORE_ROW_H;
+                    else
+                    {
+                        const unsigned kb = here[pk].installed ? here[pk].kb : e->size / 1024;
+                        UiTextFit(UI_BOLD, 16, CW - 24, e->title, fit, sizeof(fit));
+                        UiText(UI_BOLD, 16, cx + 12, cy + 140, UiAlpha(UI_COL_TEXT, a), fit, UI_LEFT);
+                        UiTextFit(UI_REGULAR, 13, CW - 24, HiresGameName(e->romName), fit, sizeof(fit));
+                        UiText(UI_REGULAR, 13, cx + 12, cy + 163, UiAlpha(UI_COL_TEXT2, a), fit, UI_LEFT);
+                        UiTextFit(UI_REGULAR, 12, CW - 110, e->author, fit, sizeof(fit));
+                        UiText(UI_REGULAR, 12, cx + 12, cy + 186, UiAlpha(UI_COL_TEXT3, a), fit, UI_LEFT);
+                        if (kb >= 1024 * 1024) _snprintf(line, sizeof(line) - 1, "%.1f GB", kb / (1024.0f * 1024.0f));
+                        else if (kb >= 1024) _snprintf(line, sizeof(line) - 1, "%u MB", kb / 1024);
+                        else if (kb) _snprintf(line, sizeof(line) - 1, "%u KB", kb);
+                        else line[0] = 0;
+                        line[sizeof(line) - 1] = 0;
+                        UiText(UI_BOLD, 13, cx + CW - 12, cy + 186, UiAlpha(UI_COL_TEXT2, a), line, UI_RIGHT);
+                    }
+                    if (on) UiRoundRing(cx - 4, cy - 4, CW + 8, CH + 8, 0, 4.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
                 }
                 UiClip(0, 0, 0, 0);
+                if (!cnt) UiText(UI_REGULAR, 17, GX + GW * 0.5f, GY0 + 120, UiAlpha(UI_COL_TEXT3, a), Tr(T_ONLINE_EMPTY), UI_CENTER);
+                if (first[r] > 0) icon_tri(GX + GW * 0.5f, GY0 - 8, 9, 0, UI_COL_TEXT3);
+                if (first[r] + 2 < rowsAll) icon_tri(GX + GW * 0.5f, STORE_BOTTOM - 4, 9, 2, UI_COL_TEXT3);
             }
-            UiScreenFooter(Tr(T_FOOT_STORE));
+            UiScreenFooter(Tr(zone == 0 ? T_FOOT_STORE : r == SR_GAMES ? T_FOOT_STORE : T_FOOT_STORE_PACK));
             UiEnd();
             UiPresent(dev);
         }
@@ -14161,9 +14331,38 @@ static IDirect3DTexture9 *s_avatarLaikaTex;   // the team's, animated (xb_avatar
 static int s_avatarLaikaTried;
 static IDirect3DTexture9 *s_avatarCustomTex[AVATAR_CUSTOM_COUNT];   // the custom ones (xb_avatar_custom.h): made as first drawn
 static unsigned char s_avatarCustomTried[AVATAR_CUSTOM_COUNT];
+static u8 *volatile s_avatarCustomPx[AVATAR_CUSTOM_COUNT];   // (decoded on avatar3_thread, as the animated ones)
+static int s_avatarCustomW[AVATAR_CUSTOM_COUNT], s_avatarCustomH[AVATAR_CUSTOM_COUNT];
+static volatile LONG s_avatarCustomAsk[AVATAR_CUSTOM_COUNT];
+static void avatar_ask(volatile LONG *ask);   // (below, with online_avatar)
 static IDirect3DTexture9 *s_avatar3Tex[AVATAR3_COUNT];   // the animated ones (xb_avatars3.h): made as first drawn
 static unsigned char s_avatar3Tried[AVATAR3_COUNT];
+static u8 *volatile s_avatar3Px[AVATAR3_COUNT];   // (decoded on avatar3_thread, below)
+static int s_avatar3W[AVATAR3_COUNT], s_avatar3H[AVATAR3_COUNT];
+static volatile LONG s_avatar3Ask[AVATAR3_COUNT];
+static HANDLE s_avatar3Event;
 static IDirect3DDevice9 *s_avatarDev;                    // (the device they are made on: online_avatars_load's)
+
+static float game_mark_draw(int mark, float x, float cy, float h)
+{
+    static IDirect3DTexture9 *tex[GAME_MARKS];
+    static int tried[GAME_MARKS], tw[GAME_MARKS], th[GAME_MARKS];
+    static const unsigned char *const png[GAME_MARKS] = { s_markCubePng, s_markRingPng, s_markLaikaPng };
+    static const unsigned size[GAME_MARKS] = { sizeof(s_markCubePng), sizeof(s_markRingPng), sizeof(s_markLaikaPng) };
+    float w;
+    if (mark < 0 || mark >= GAME_MARKS || !s_avatarDev) return 0;
+    if (!tried[mark])
+    {
+        u8 *px = h64_png_decode(png[mark], size[mark], &tw[mark], &th[mark], 128 * 128);
+        tried[mark] = 1;
+        if (px) tex[mark] = UiImageCreate(s_avatarDev, px, tw[mark], th[mark]);
+        free(px);
+    }
+    if (!tex[mark] || !th[mark]) return 0;
+    w = h * tw[mark] / th[mark];
+    UiImage(tex[mark], x, cy - h * 0.5f, w, h, 0, D3DCOLOR_ARGB(255, 255, 255, 255));
+    return w;
+}
 static IDirect3DTexture9 *s_avatar2Tex[AVATAR2_COUNT];   // the colour ones (xb_avatars2.h), the same
 static IDirect3DTexture9 *s_flagTex[FLAG_COUNTRIES];    // the same for the countries' flags
 // A profile's country (found by the server): one of xb_country_flags.h's (their flags), or "Other".
@@ -14228,12 +14427,14 @@ static void online_avatars_free(IDirect3DDevice9 *dev)
     for (k = 0; k < AVATAR_CUSTOM_COUNT; k++)
     {
         if (s_avatarCustomTex[k]) { UiImageRelease(dev, s_avatarCustomTex[k]); s_avatarCustomTex[k] = NULL; }
-        s_avatarCustomTried[k] = 0;
+        if (s_avatarCustomAsk[k] == 2) { free(s_avatarCustomPx[k]); s_avatarCustomPx[k] = NULL; s_avatarCustomAsk[k] = 0; }
+        if (s_avatarCustomAsk[k] == 0) s_avatarCustomTried[k] = 0;   // (one being decoded: its texture made when it is done)
     }
     for (k = 0; k < AVATAR3_COUNT; k++)
     {
         if (s_avatar3Tex[k]) { UiImageRelease(dev, s_avatar3Tex[k]); s_avatar3Tex[k] = NULL; }
-        s_avatar3Tried[k] = 0;
+        if (s_avatar3Ask[k] == 2) { free(s_avatar3Px[k]); s_avatar3Px[k] = NULL; s_avatar3Ask[k] = 0; }
+        if (s_avatar3Ask[k] == 0) s_avatar3Tried[k] = 0;   // (one being decoded: its texture made when it is done)
     }
     for (k = 0; k < FLAG_COUNTRIES; k++)
         if (s_flagTex[k]) { UiImageRelease(dev, s_flagTex[k]); s_flagTex[k] = NULL; }
@@ -14316,13 +14517,12 @@ static void custom_avatar(float cx, float cy, float r, int a)
     int k;
     for (k = 6; k >= 1; k--)
         UiCircle(cx, cy, r * (1.0f + 0.075f * k), UiAlpha(AVATAR_CUSTOM_PINK, lit * 0.13f * (7 - k) / 6.0f));
-    if (!s_avatarCustomTried[a] && s_avatarDev)
+    if (!s_avatarCustomTried[a] && s_avatarDev) { s_avatarCustomTried[a] = 1; avatar_ask(&s_avatarCustomAsk[a]); }   // (decoded on its thread)
+    if (!s_avatarCustomTex[a] && s_avatarCustomAsk[a] == 2 && s_avatarCustomPx[a] && s_avatarDev)
     {
-        int aw = 0, ah = 0;
-        u8 *px = h64_png_decode(s_avatarCustomPng[a], s_avatarCustomPngSize[a], &aw, &ah, AVATAR_CUSTOM_SIZE * AVATAR_CUSTOM_SIZE * AVATAR_CUSTOM_FRAMES);
-        s_avatarCustomTried[a] = 1;
-        s_avatarCustomTex[a] = px ? UiImageCreate(s_avatarDev, px, aw, ah) : NULL;
-        free(px);
+        s_avatarCustomTex[a] = UiImageCreate(s_avatarDev, s_avatarCustomPx[a], s_avatarCustomW[a], s_avatarCustomH[a]);
+        free(s_avatarCustomPx[a]);
+        s_avatarCustomPx[a] = NULL;
     }
     UiCircle(cx, cy, r * 0.98f, D3DCOLOR_ARGB(255, 8, 8, 16));
     if (s_avatarCustomTex[a])
@@ -14345,17 +14545,136 @@ static void custom_avatar(float cx, float cy, float r, int a)
     }
 }
 
-// "Premium avatar": a yellow tag (left edge x, centred on cy, text `size` high) for a custom avatar's player; its width.
+// A filled triangle as two strips cut at its middle corner (x order).
+static void fill_tri(float ax, float ay, float bx, float by, float cx, float cy, D3DCOLOR col)
+{
+    float t;
+    if (ax > bx) { t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; }
+    if (bx > cx) { t = bx; bx = cx; cx = t; t = by; by = cy; cy = t; }
+    if (ax > bx) { t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; }
+    {
+        const float my = cx > ax ? ay + (cy - ay) * (bx - ax) / (cx - ax) : ay;   // the long side's y under the middle corner
+        const float top = by < my ? by : my, bot = by < my ? my : by;
+        if (bx > ax) UiStrip(ax, ay, ay, bx, top, bot, col, col);
+        if (cx > bx) UiStrip(bx, top, bot, cx, cy, cy, col, col);
+    }
+}
+
+// A five-pointed star, r its points' radius.
+static void star_fill(float cx, float cy, float r, D3DCOLOR col)
+{
+    float px[10], py[10];
+    int k;
+    for (k = 0; k < 10; k++)
+    {
+        const float a = -1.5707963f + k * 0.6283185f, rr = (k & 1) ? r * 0.45f : r;
+        px[k] = cx + rr * cosf(a);
+        py[k] = cy + rr * sinf(a);
+    }
+    for (k = 0; k < 10; k++) fill_tri(cx, cy, px[k], py[k], px[(k + 1) % 10], py[(k + 1) % 10], col);
+}
+
+// "PRO" (proto_etiqueta_premium D): a short gold tag, a star and PRO, for a custom avatar's player (left edge x,
+// centred on cy, text `size` high); its width. pro_tag_width alone measures it (rows keep room for it).
+static float pro_tag_width(float size) { return UiTextWidth(UI_BOLD, size, "PRO") + size * 2.6f; }
 static float premium_tag(float x, float cy, float size)
 {
-    const D3DCOLOR gold = D3DCOLOR_ARGB(255, 255, 205, 70);
-    const float h = size + 9, pw = UiTextWidth(UI_BOLD, size, Tr(T_PREMIUM_AVATAR)) + size * 2;
-    UiRoundRect(x, cy - h * 0.5f, pw, h, h * 0.5f, UiAlpha(gold, 0.92f), UiAlpha(gold, 0.92f));
-    UiText(UI_BOLD, size, x + pw * 0.5f, cy, D3DCOLOR_ARGB(255, 30, 24, 10), Tr(T_PREMIUM_AVATAR), UI_CENTER);
+    const D3DCOLOR gold = D3DCOLOR_ARGB(255, 255, 205, 70), ink = D3DCOLOR_ARGB(255, 30, 24, 10);
+    const float h = size + 8, pw = pro_tag_width(size);
+    UiRoundRect(x, cy - h * 0.5f, pw, h, h * 0.5f, gold, gold);
+    star_fill(x + size * 0.95f, cy, size * 0.48f, ink);
+    UiText(UI_BOLD, size, x + size * 1.6f, cy, ink, "PRO", UI_LEFT);
     return pw;
 }
 
+// LAIKA's own accounts (their names blue in the players' list).
+static int online_staff(const char *name)
+{
+    static const char *const staff[] = { "LAIKA_OFICIAL", "LAIKA_TEAM", "EQUIPO_LAIKA" };
+    int k;
+    for (k = 0; k < (int)(sizeof(staff) / sizeof(staff[0])); k++)
+        if (!_stricmp(name, staff[k])) return 1;
+    return 0;
+}
+
+// A name in its own colour with a soft light of `glow` around it, beating every ~1.5 s (the players' list: a premium
+// avatar's gold, LAIKA's team blue - in place of the PRO tag, user 12-24). Left edge x, centred on cy; its width.
+static float glow_name(int font, float size, float x, float cy, D3DCOLOR color, D3DCOLOR glow, const char *text)
+{
+    static const float dir[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 0.7f, 0.7f }, { -0.7f, 0.7f }, { 0.7f, -0.7f }, { -0.7f, -0.7f } };
+    const float beat = 0.55f + 0.45f * sinf(UiTime() * 4.19f), w = UiTextWidth(font, size, text);
+    int k, r;
+    UiShadow(x - 4, cy - size * 0.45f, w + 8, size * 0.9f, size * 0.45f, size * 0.9f, UiAlpha(glow, 0.30f * beat));
+    for (r = 1; r <= 2; r++)
+        for (k = 0; k < 8; k++)
+            UiText(font, size, x + dir[k][0] * r * 1.3f, cy + dir[k][1] * r * 1.3f, UiAlpha(glow, (r == 1 ? 0.30f : 0.14f) * beat), text, UI_LEFT);
+    UiText(font, size, x, cy, color, text, UI_LEFT);
+    return w;
+}
+
 // A player's avatar: its picture over a disc of its colour (the gamertag's first letter when the picture is missing).
+// The animated avatars' strips decoded on a thread of their own (one took 1.1 s on the menu's: Social froze as it
+// opened, 12-24 DIAG): s_avatar3Ask 1 asked, 2 decoded (its pixels in s_avatar3Px, or none); the menu makes the texture.
+
+static DWORD WINAPI avatar3_thread(LPVOID)
+{
+    for (;;)
+    {
+        int a;
+        WaitForSingleObject(s_avatar3Event, INFINITE);
+        for (a = 0; a < AVATAR_CUSTOM_COUNT; a++)
+            if (s_avatarCustomAsk[a] == 1)
+            {
+                int aw = 0, ah = 0;
+                u8 *px = h64_png_decode(s_avatarCustomPng[a], s_avatarCustomPngSize[a], &aw, &ah, AVATAR_CUSTOM_SIZE * AVATAR_CUSTOM_SIZE * AVATAR_CUSTOM_FRAMES);
+                s_avatarCustomW[a] = aw;
+                s_avatarCustomH[a] = ah;
+                s_avatarCustomPx[a] = px;
+                InterlockedExchange(&s_avatarCustomAsk[a], 2);
+            }
+        for (a = 0; a < AVATAR3_COUNT; a++)
+            if (s_avatar3Ask[a] == 1)
+            {
+                int aw = 0, ah = 0;
+                u8 *px = h64_png_decode(s_avatar3Png[a], s_avatar3PngSize[a], &aw, &ah, AVATAR3_SIZE * AVATAR3_SIZE * AVATAR3_FRAMES);
+                s_avatar3W[a] = aw;
+                s_avatar3H[a] = ah;
+                s_avatar3Px[a] = px;
+                InterlockedExchange(&s_avatar3Ask[a], 2);
+            }
+    }
+}
+
+static void avatar_ask(volatile LONG *ask)
+{
+    if (!s_avatar3Event)
+    {
+        HANDLE th;
+        s_avatar3Event = CreateEvent(NULL, FALSE, FALSE, NULL);
+        th = CreateThread(NULL, 0, avatar3_thread, NULL, CREATE_SUSPENDED, NULL);
+        // hardware thread 4, below normal: on 1 (the menu's own, it seems) the menu lost its turn for the whole decoding,
+        // a second and more at Social's inbox (DIAG 12-24: logic 1151 ms while decoding)
+        if (th) { XSetThreadProcessor(th, 4); SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(th); CloseHandle(th); }
+    }
+    InterlockedExchange(ask, 1);
+    SetEvent(s_avatar3Event);
+}
+
+static void avatar3_ask(int a)
+{
+    if (!s_avatar3Event)
+    {
+        HANDLE th;
+        s_avatar3Event = CreateEvent(NULL, FALSE, FALSE, NULL);
+        th = CreateThread(NULL, 0, avatar3_thread, NULL, CREATE_SUSPENDED, NULL);
+        // hardware thread 4, below normal: on 1 (the menu's own, it seems) the menu lost its turn for the whole decoding,
+        // a second and more at Social's inbox (DIAG 12-24: logic 1151 ms while decoding)
+        if (th) { XSetThreadProcessor(th, 4); SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(th); CloseHandle(th); }
+    }
+    InterlockedExchange(&s_avatar3Ask[a], 1);
+    SetEvent(s_avatar3Event);
+}
+
 static void online_avatar(float cx, float cy, float r, int avatar, const char *tag)
 {
     if (avatar >= ONLINE_AVATAR_CUSTOM && avatar < ONLINE_AVATAR_CUSTOM + AVATAR_CUSTOM_COUNT)
@@ -14370,13 +14689,16 @@ static void online_avatar(float cx, float cy, float r, int avatar, const char *t
     {
         // An animated one: its strip of frames made into a texture as first drawn, the frame of now (12 a second).
         const int a = avatar - AVATAR3_BASE;
-        if (!s_avatar3Tried[a] && s_avatarDev)
+        static unsigned madeFrame;
+        static int made;
+        if (UiFrameCount() != madeFrame) { madeFrame = UiFrameCount(); made = 0; }
+        if (!s_avatar3Tried[a] && s_avatarDev) { s_avatar3Tried[a] = 1; avatar3_ask(a); }   // (decoded on its thread: its disc and letter meanwhile)
+        if (!s_avatar3Tex[a] && s_avatar3Ask[a] == 2 && s_avatar3Px[a] && s_avatarDev && made++ < 1)
         {
-            int aw = 0, ah = 0;
-            u8 *px = h64_png_decode(s_avatar3Png[a], s_avatar3PngSize[a], &aw, &ah, AVATAR3_SIZE * AVATAR3_SIZE * AVATAR3_FRAMES);
-            s_avatar3Tried[a] = 1;
-            s_avatar3Tex[a] = px ? UiImageCreate(s_avatarDev, px, aw, ah) : NULL;
-            free(px);
+            // decoded: its texture made here (one a frame)
+            s_avatar3Tex[a] = UiImageCreate(s_avatarDev, s_avatar3Px[a], s_avatar3W[a], s_avatar3H[a]);
+            free(s_avatar3Px[a]);
+            s_avatar3Px[a] = NULL;
         }
         if (s_avatar3Tex[a])
         {
@@ -14922,6 +15244,7 @@ void kbd_init(OnlineKbd *k, char *out, int minLen, int maxLen, int mode)
     k->col = 0;
     k->lower = mode == KBD_CHAT;
     k->emoji = 0;
+    k->enter = 0;
 }
 
 void kbd_toggle_emoji(OnlineKbd *k)
@@ -14933,10 +15256,37 @@ void kbd_toggle_emoji(OnlineKbd *k)
     xb_audio_ui_sound(XB_SFX_TAB);
 }
 
-// One press: 1 when START takes the text, 0 otherwise (B is the caller's).
+// One press: 1 when START takes the text, 0 otherwise (B is the caller's). The Chatpad (or a USB keyboard) types
+// straight in meanwhile (12-25): its letters as they are, Backspace deletes, Enter takes the text as START does.
 int kbd_input(OnlineKbd *k, WORD down)
 {
     int rows, cols, len = (int)strlen(k->out);
+    {
+        unsigned cp;
+        int vk, n = 0;
+        while (n++ < 8 && UiChatpadKey(&cp, &vk))
+        {
+            char add[8];
+            int m = 0;
+            if (vk == VK_BACK) { down |= XINPUT_GAMEPAD_X; continue; }
+            if (vk == VK_RETURN) { k->enter = 1; down |= XINPUT_GAMEPAD_START; continue; }   // (the chats send with RT: they read k->enter)
+            if (cp < 32 || cp == 127) continue;
+            if (k->mode == KBD_DIGITS && (cp < '0' || cp > '9')) { xb_audio_ui_sound(XB_SFX_ERROR); continue; }
+            if (k->mode == KBD_NAME && !(cp < 128 && (isalnum((int)cp) || cp == '_'))) { xb_audio_ui_sound(XB_SFX_ERROR); continue; }
+            // UTF-8
+            if (cp < 0x80) add[m++] = (char)cp;
+            else if (cp < 0x800) { add[m++] = (char)(0xC0 | (cp >> 6)); add[m++] = (char)(0x80 | (cp & 0x3F)); }
+            else { add[m++] = (char)(0xE0 | (cp >> 12)); add[m++] = (char)(0x80 | ((cp >> 6) & 0x3F)); add[m++] = (char)(0x80 | (cp & 0x3F)); }
+            add[m] = 0;
+            if (len + m <= k->maxLen && !(cp == ' ' && (!len || k->out[len - 1] == ' ')))
+            {
+                memcpy(k->out + len, add, m + 1);
+                len += m;
+                xb_audio_ui_sound(XB_SFX_SELECT);
+            }
+            else xb_audio_ui_sound(XB_SFX_ERROR);
+        }
+    }
     const char *const *keys = kbd_keys(k, &rows);
     const int emojis = EmojiCount(), erows = (emojis + KBD_EMOJI_COLS - 1) / KBD_EMOJI_COLS;
     if (k->emoji) rows = erows;
@@ -15747,6 +16097,99 @@ static int online_top_games(IDirect3DDevice9 *dev, const int *labels, int tabs, 
     return result;
 }
 
+// The ranking as a table (proto_ranking_tabla, 12-24), as a spreadsheet: a header, a column each with thin lines between
+// them - the place (the first three in their medal), the player (avatar, online dot, name in its colour, "(you)"), the
+// country (flag and name), the favourite game, the games played, the rivals, since when, the hours; fifteen rows, one
+// lighter one darker, this player's blue, the one picked framed white. The same for this week, all time and those online.
+static void rank_table(float x, float y, float w, const std::vector<OnlineUser> &users, int top, int sel, int rows)
+{
+    static const D3DCOLOR medal[3] = { D3DCOLOR_ARGB(255, 255, 196, 70), D3DCOLOR_ARGB(255, 200, 208, 222), D3DCOLOR_ARGB(255, 214, 140, 80) };
+    static const int head[8] = { 0, T_RANK_COL_PLAYER, T_RANK_COL_COUNTRY, T_RANK_COL_FAV, T_RANK_COL_GAMES, T_RANK_COL_RIVALS, T_RANK_COL_SINCE, T_RANK_COL_HOURS };
+    static const float part[8] = { 52, 288, 170, 210, 105, 95, 95, 105 };   // of 1120
+    const D3DCOLOR line = D3DCOLOR_ARGB(255, 66, 72, 92);
+    const float rh = 33, hy = y, by = y + 32;
+    const int n = (int)users.size();
+    float cx[9], f = w / 1120.0f;
+    char months[160], t2[96], fit[96];
+    const char *mon[12];
+    int k, j;
+    cx[0] = x;
+    for (k = 0; k < 8; k++) cx[k + 1] = cx[k] + part[k] * f;
+    {
+        // the months' short names, one word each ("ene feb mar ...")
+        char *p = months;
+        strncpy(months, Tr(T_RANK_MONTHS), sizeof(months) - 1);
+        months[sizeof(months) - 1] = 0;
+        for (k = 0; k < 12; k++)
+        {
+            while (*p == ' ') p++;
+            mon[k] = p;
+            while (*p && *p != ' ') p++;
+            if (*p) *p++ = 0;
+        }
+    }
+    UiRoundRect(x, hy, w, 30, 0, D3DCOLOR_ARGB(255, 58, 66, 88), D3DCOLOR_ARGB(255, 48, 54, 74));
+    for (k = 0; k < 8; k++)
+    {
+        const char *h = k ? Tr(head[k]) : "#";
+        if (k == 0) UiText(UI_BOLD, 11, (cx[0] + cx[1]) * 0.5f, hy + 15, D3DCOLOR_ARGB(255, 196, 202, 214), h, UI_CENTER);
+        else if (k == 4 || k == 5 || k == 7) UiText(UI_BOLD, 11, cx[k + 1] - 10, hy + 15, D3DCOLOR_ARGB(255, 196, 202, 214), h, UI_RIGHT);
+        else UiText(UI_BOLD, 11, cx[k] + 10, hy + 15, D3DCOLOR_ARGB(255, 196, 202, 214), h, UI_LEFT);
+    }
+    for (k = 0; k < rows; k++)
+    {
+        const float ry = by + k * rh, cy = ry + rh * 0.5f;
+        const OnlineUser *u;
+        int me, ci;
+        float nw;
+        UiRect(x, ry, w, rh - 1, k & 1 ? D3DCOLOR_ARGB(255, 30, 34, 46) : D3DCOLOR_ARGB(255, 40, 45, 60));
+        if (top + k >= n) continue;
+        u = &users[top + k];
+        me = !_stricmp(u->name, OnlineMe()->tag);
+        if (me) UiRect(x, ry, w, rh - 1, D3DCOLOR_ARGB(255, 34, 54, 92));
+        _snprintf(t2, sizeof(t2), "%d", u->pos);
+        if (u->pos >= 1 && u->pos <= 3)
+        {
+            UiCircle((cx[0] + cx[1]) * 0.5f, cy, 11, medal[u->pos - 1]);
+            UiText(UI_BOLD, 12, (cx[0] + cx[1]) * 0.5f, cy, D3DCOLOR_ARGB(255, 30, 26, 14), t2, UI_CENTER);
+        }
+        else UiText(UI_BOLD, 14, (cx[0] + cx[1]) * 0.5f, cy, UI_COL_TEXT3, t2, UI_CENTER);
+        online_avatar(cx[1] + 22, cy, 12, u->avatar, u->name);
+        if (u->online) { UiCircle(cx[1] + 31, cy + 8, 5, D3DCOLOR_ARGB(255, 20, 22, 30)); UiCircle(cx[1] + 31, cy + 8, 4, ONLINE_GREEN); }
+        UiTextFit(UI_BOLD, 14, cx[2] - cx[1] - 60 - (me ? 40 : 0), u->name, fit, sizeof(fit));
+        nw = UiText(UI_BOLD, 14, cx[1] + 46, cy, online_tag_colour(u->name), fit, UI_LEFT);
+        if (me) UiText(UI_BOLD, 13, cx[1] + 52 + nw, cy, UI_COL_TEXT3, Tr(T_RANK_YOU), UI_LEFT);
+        ci = online_country_index(u->country);
+        if (online_flag(cx[2] + 10, cy, 12, ci)) j = 28;
+        else j = 0;
+        UiTextFit(UI_REGULAR, 13, cx[3] - cx[2] - 20 - j, ci < FLAG_COUNTRIES ? online_country_name(ci) : u->country, fit, sizeof(fit));
+        UiText(UI_REGULAR, 13, cx[2] + 10 + j, cy, UI_COL_TEXT, fit, UI_LEFT);
+        UiTextFit(UI_REGULAR, 13, cx[4] - cx[3] - 20, u->fav[0] ? u->fav : "-", fit, sizeof(fit));
+        UiText(UI_REGULAR, 13, cx[3] + 10, cy, u->fav[0] ? UI_COL_TEXT : UI_COL_TEXT3, fit, UI_LEFT);
+        _snprintf(t2, sizeof(t2), "%d", u->games);
+        UiText(UI_BOLD, 13, cx[5] - 10, cy, UI_COL_TEXT, t2, UI_RIGHT);
+        _snprintf(t2, sizeof(t2), "%d", u->rivals);
+        UiText(UI_BOLD, 13, cx[6] - 10, cy, UI_COL_TEXT, t2, UI_RIGHT);
+        if (u->created)
+        {
+            // since: its month and year ("mar 2026"), from the days since 1970 (a civil-from-days count)
+            const int days = (int)(u->created / 86400), z = days + 719468, era = z / 146097, doe = z - era * 146097;
+            const int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            const int mp = (5 * doy + 2) / 153, m = mp < 10 ? mp + 3 : mp - 9, yr = yoe + era * 400 + (m <= 2);
+            _snprintf(t2, sizeof(t2), "%s %d", mon[m - 1], yr);
+        }
+        else strcpy(t2, "-");
+        UiText(UI_REGULAR, 12, cx[6] + 10, cy, UI_COL_TEXT3, t2, UI_LEFT);
+        _snprintf(t2, sizeof(t2), "%dh %dm", u->minutes / 60, u->minutes % 60);
+        UiText(UI_BOLD, 14, cx[8] - 10, cy, UI_COL_TEXT, t2, UI_RIGHT);
+    }
+    // the grid's lines (the spreadsheet look) and the one picked framed white
+    for (k = 1; k < 8; k++) UiRect(cx[k], hy, 1, 32 + rows * rh - 1, line);
+    UiRoundRing(x, hy, w, 32 + rows * rh - 1, 0, 1.0f, D3DCOLOR_ARGB(255, 80, 88, 110));
+    if (sel >= top && sel < top + rows && sel < n) UiRoundRing(x - 3, by + (sel - top) * rh - 3, w + 6, rh + 5, 0, 3.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+    if (!n) UiText(UI_REGULAR, 17, x + w * 0.5f, by + rows * rh * 0.5f, UI_COL_TEXT3, Tr(T_ONLINE_EMPTY), UI_CENTER);
+}
+
 #define PLAYERS_TAB_WEEK 2
 #define PLAYERS_TAB_RANK 3
 static int online_players(IDirect3DDevice9 *dev, int start, int rankOnly)
@@ -15770,7 +16213,7 @@ static int online_players(IDirect3DDevice9 *dev, int start, int rankOnly)
         std::vector<OnlineUser> &users = lists[tab];
         int n, nr, rows, recentSel;
         WORD down;
-        if (tab == PT_GAMES)
+        if (tab == PT_GAMES && !rankOnly)   // (in the ranking the last tab is those online now since 12-24)
         {
             // The games' tab: its own screen, the same tab bar; it says which tab next.
             const int r = online_top_games(dev, tabLabel + firstTab, PT_COUNT - firstTab, tab - firstTab);
@@ -15785,7 +16228,7 @@ static int online_players(IDirect3DDevice9 *dev, int start, int rankOnly)
         {
             // This tab's players (and, for the friends, the rooms waiting: a friend's own can be joined).
             online_busy(dev, Tr(T_ONLINE_USERS), T_ONLINE_CONNECTING);
-            if (!OnlineList(tabKind[tab], 0, &users)) { online_message(dev, Tr(T_ONLINE_USERS), online_error_text()); return 0; }
+            if (!OnlineList(rankOnly && tab == PT_GAMES ? ONLINE_LIST_RANK_ON : tabKind[tab], 0, &users)) { online_message(dev, Tr(T_ONLINE_USERS), online_error_text()); return 0; }
             if (tab == PT_FRIENDS)
             {
                 // Online first.
@@ -15801,7 +16244,7 @@ static int online_players(IDirect3DDevice9 *dev, int start, int rankOnly)
         }
         n = (int)users.size();
         nr = tab == PT_FRIENDS ? (int)(s_recent.size() < 3 ? s_recent.size() : 3) : 0;
-        rows = nr ? 3 : 4;
+        rows = rankOnly ? 15 : nr ? 3 : 4;   // (the ranking a table of fifteen since 12-24)
         recentSel = sel >= n ? sel - n : -1;   // the played-with-lately cards: after the friends
         down = UiInputPoll(&in);
         if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) { xb_audio_ui_sound(XB_SFX_BACK); return 0; }
@@ -15826,7 +16269,7 @@ static int online_players(IDirect3DDevice9 *dev, int start, int rankOnly)
                 {
                     // The end of what was read: the next page.
                     online_busy(dev, Tr(T_ONLINE_USERS), T_ONLINE_CONNECTING);
-                    full[tab] = OnlineList(tabKind[tab], n, &more) && !more.empty();
+                    full[tab] = OnlineList(rankOnly && tab == PT_GAMES ? ONLINE_LIST_RANK_ON : tabKind[tab], n, &more) && !more.empty();
                     users.insert(users.end(), more.begin(), more.end());
                     if (more.size() < 50) full[tab] = 0;
                     n = (int)users.size();
@@ -15922,6 +16365,44 @@ static int online_players(IDirect3DDevice9 *dev, int start, int rankOnly)
             }
             dev->Clear(0, NULL, D3DCLEAR_TARGET, UI_COL_BG_BOTTOM, 1.0f, 0);
             online_begin(dev, __FUNCTION__);
+            if (rankOnly)
+            {
+                // The ranking (12-24): no logo nor account over it - its title, what it holds, the three lists as pills
+                // between LB and RB on the right; the table under them.
+                const float tx0 = x + 8, tx1 = x + w - 8;
+                static const int pill[3] = { T_ONLINE_TAB_WEEK, T_ONLINE_TAB_RANK, T_RANK_TAB_ONLINE };
+                float px2 = tx1 - 34;
+                int t3;
+                char foot[200];
+                UiBackdrop();
+                browser_effect();
+                {
+                    const float tw = UiText(UI_REGULAR, 30, tx0, 56, UI_COL_TEXT, Tr(T_RANK_TITLE), UI_LEFT);
+                    UiText(UI_REGULAR, 15, tx0 + tw + 26, 60, UI_COL_TEXT2, Tr(tab == PT_WEEK ? T_RANK_SUB_WEEK : tab == PT_GAMES ? T_RANK_SUB_ONLINE : T_RANK_SUB_ALL), UI_LEFT);
+                }
+                UiRoundRect(tx1 - 30, 46, 30, 20, 10, D3DCOLOR_ARGB(255, 50, 54, 66), D3DCOLOR_ARGB(255, 50, 54, 66));
+                UiText(UI_BOLD, 10, tx1 - 15, 56, UI_COL_TEXT2, "RB", UI_CENTER);
+                for (t3 = 2; t3 >= 0; t3--)
+                {
+                    const int on = PT_WEEK + t3 == tab;
+                    const float pw2 = UiTextWidth(UI_BOLD, 14, Tr(pill[t3])) + 28;
+                    px2 -= pw2;
+                    UiRoundRect(px2, 42, pw2, 28, 14, on ? D3DCOLOR_ARGB(255, 60, 100, 170) : D3DCOLOR_ARGB(255, 36, 40, 52), on ? D3DCOLOR_ARGB(255, 60, 100, 170) : D3DCOLOR_ARGB(255, 36, 40, 52));
+                    if (on) UiRoundRing(px2, 42, pw2, 28, 14, 2.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+                    UiText(UI_BOLD, 14, px2 + pw2 * 0.5f, 56, on ? UI_COL_TEXT : UI_COL_TEXT3, Tr(pill[t3]), UI_CENTER);
+                    px2 -= 8;
+                }
+                UiRoundRect(px2 - 30, 46, 30, 20, 10, D3DCOLOR_ARGB(255, 50, 54, 66), D3DCOLOR_ARGB(255, 50, 54, 66));
+                UiText(UI_BOLD, 10, px2 - 15, 56, UI_COL_TEXT2, "LB", UI_CENTER);
+                rank_table(tx0, 88, tx1 - tx0, users, top, sel, rows);
+                _snprintf(foot, sizeof(foot) - 1, "A:%s|X:%s|Y:%s|LB/RB:%s|B:%s", Tr(T_ONLINE_F_PROFILE), Tr(T_ONLINE_F_MESSAGE),
+                          Tr(isFriend == 1 ? T_ONLINE_F_REMOVE : T_ONLINE_F_ADD), Tr(T_ONLINE_F_TAB), Tr(T_ONLINE_F_BACK));
+                foot[sizeof(foot) - 1] = 0;
+                UiScreenFooterSmall(foot);
+                online_end();
+                UiPresent(dev);
+                continue;
+            }
             if (rankOnly)
             {
                 // the ranking's own: a solid panel (nothing shows through it)
@@ -16245,6 +16726,49 @@ static std::string chat_break_words(const std::string &text, float w)
     return out;
 }
 
+// The lobby's general chat one line a message (proto_chat_lobby B, 12-24, the Xbox's party chat): a row each - the avatar,
+// the name in its colour and the time on the first line, the words under it (two lines at most) -, one row lighter one
+// darker, one's own tinted blue, the day where it changes in a pill. Up to message `count` (-1: all of them).
+static void online_chat_rows(float x, float top, float bottom, float w, const std::vector<OnlineChatLine> &chat, int count = -1)
+{
+    const char *me = OnlineMe()->tag;
+    const int cnt = count < 0 || count > (int)chat.size() ? (int)chat.size() : count;
+    float yb = bottom;
+    int k;
+    for (k = cnt - 1; k >= 0; k--)
+    {
+        const OnlineChatLine *m = &chat[k];
+        int lines = RichText(UI_REGULAR, 14, 0, 0, w - 44, 2, 0, m->text.c_str(), 0, NULL);
+        float hgt, y0;
+        if (lines < 1) lines = 1;
+        hgt = 30 + lines * 19;
+        if (yb - hgt < top) break;
+        y0 = yb - hgt;
+        if (((cnt - 1 - k) & 1) == 0) UiRect(x - 6, y0, w + 12, hgt - 2, D3DCOLOR_ARGB(255, 40, 45, 60));
+        if (!_stricmp(m->tag, me)) UiRect(x - 6, y0, w + 12, hgt - 2, D3DCOLOR_ARGB(70, 58, 130, 220));
+        online_avatar(x + 13, y0 + 16, 12, m->avatar, m->tag);
+        UiText(UI_BOLD, 13, x + 32, y0 + 15, online_tag_colour(m->tag), m->tag, UI_LEFT);
+        if (m->when[0]) UiText(UI_BOLD, 11, x + w, y0 + 15, UI_COL_TEXT3, m->when, UI_RIGHT);
+        RichText(UI_REGULAR, 14, x + 32, y0 + 34, w - 40, 2, UI_COL_TEXT, m->text.c_str(), 1, NULL);   // (its emojis drawn)
+        yb -= hgt;
+        if (k > 0 && m->daysAgo != chat[k - 1].daysAgo)
+        {
+            // the day it changed to: "Today", "Yesterday", "3 days ago"
+            char d[48];
+            float sw;
+            if (yb - 26 < top) break;
+            if (m->daysAgo <= 0) strncpy(d, Tr(T_ONLINE_TODAY), sizeof(d) - 1);
+            else if (m->daysAgo == 1) strncpy(d, Tr(T_ONLINE_YESTERDAY), sizeof(d) - 1);
+            else _snprintf(d, sizeof(d) - 1, Tr(T_ONLINE_DAYS_AGO), m->daysAgo);
+            d[sizeof(d) - 1] = 0;
+            sw = UiTextWidth(UI_BOLD, 11, d) + 22;
+            UiRoundRect(x + w * 0.5f - sw * 0.5f, yb - 22, sw, 18, 9, D3DCOLOR_ARGB(255, 44, 48, 62), D3DCOLOR_ARGB(255, 44, 48, 62));
+            UiText(UI_BOLD, 11, x + w * 0.5f, yb - 13, UI_COL_TEXT2, d, UI_CENTER);
+            yb -= 26;
+        }
+    }
+}
+
 // The general chat up to message `count` (-1: all of them; the lobby's older messages show the ones before).
 static void online_chat_view(float x, float top, float bottom, float w, const std::vector<OnlineChatLine> &chat, int count = -1)
 {
@@ -16466,7 +16990,7 @@ static int online_invite(IDirect3DDevice9 *dev)
         online_begin(dev, __FUNCTION__);
         UiBackdrop();
         browser_effect();
-        UiText(UI_BOLD, 30, x, y - 40, UI_COL_TEXT, Tr(T_ONLINE_INVITE), UI_LEFT);
+        UiText(UI_REGULAR, 30, x, y - 40, UI_COL_TEXT, Tr(T_ONLINE_INVITE), UI_LEFT);   // (as the lobby's title, 12-24)
         UiText(UI_REGULAR, 18, x + w, y - 40, UI_COL_ACCENT_HI, lb->game, UI_RIGHT);
         for (j = 0; j < 2; j++)
         {
@@ -16478,7 +17002,12 @@ static int online_invite(IDirect3DDevice9 *dev)
             t[sizeof(t) - 1] = 0;
             online_column(cx, y, colW, h, t, focus == j);
             if (!n) UiText(UI_REGULAR, 18, cx + colW * 0.5f, y + h * 0.5f, UI_COL_TEXT3, Tr(j ? T_ONLINE_INV_NO_RECENT : T_ONLINE_INV_NO_FRIENDS), UI_CENTER);
-            else if (focus == j) selection_bar(cx + 8, anim_step(&selAnim, y + 58 + (sel[j] - top[j]) * rowH, 0) + 1, colW - 16, rowH - 2);
+            else if (focus == j)
+            {
+                // the row picked: a lighter band, no border (as the lobby's, 12-24)
+                const float by = anim_step(&selAnim, y + 58 + (sel[j] - top[j]) * rowH, 0) + 1;
+                UiRoundRect(cx + 8, by, colW - 16, rowH - 2, 0, D3DCOLOR_ARGB(255, 60, 68, 90), D3DCOLOR_ARGB(255, 52, 58, 78));
+            }
             for (k = 0; k < rows && top[j] + k < n; k++)
             {
                 const OnlineUser *u = &l[top[j] + k];
@@ -16548,6 +17077,279 @@ static int room_all_ready(const OnlineLobby *lb)
 }
 static IDirect3DTexture9 *room_cover(IDirect3DDevice9 *dev, const char *key, int *loads, int *w, int *h);
 
+// ---- The online VS (2026-12-24, proto_vs_epico.mp4 approved without its voice): when the host starts, every console
+// shows the players' bands in their N64 colours slashing in, each avatar coming down in a pillar of light and landing
+// (the camera punching in), the VS on each seam shattering, the names, the game, a countdown of a second a number and
+// "LET'S PLAY!"; its sound (xb_vs_sounds.h, tools/gen_vs_sounds.py) on the same timeline, the user's music paused. The
+// host's B calls it off (OnlineRoomCancel). A countdown shorter than VS_MIN_S (an older host): the old one instead.
+#define VS_SECONDS 7
+#define VS_MIN_S 6
+#define VS_BOLT 0.3f
+#define VS_BANDS 0.42f
+#define VS_AV0 0.8f
+#define VS_STEP 0.46f
+static const D3DCOLOR s_vsCol[ONLINE_ROOM_PLAYERS] = { D3DCOLOR_ARGB(255, 214, 40, 56), D3DCOLOR_ARGB(255, 36, 104, 226),
+                                                       D3DCOLOR_ARGB(255, 236, 180, 20), D3DCOLOR_ARGB(255, 30, 160, 70) };
+static IDirect3DTexture9 *s_vsWhite;   // one white texel: the flat shapes (bands, stripes, shards)
+
+static float vs_ease(float t) { t = t < 0 ? 0 : t > 1 ? 1 : t; return 1 - (1 - t) * (1 - t) * (1 - t); }
+static float vs_back(float t)
+{
+    const float c = 2.2f;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return 1 + (c + 1) * (t - 1) * (t - 1) * (t - 1) + c * (t - 1) * (t - 1);
+}
+static float vs_rand(unsigned *s) { *s = *s * 1103515245u + 12345u; return ((*s >> 8) & 0xFFFF) / 65535.0f; }
+static D3DCOLOR vs_a(D3DCOLOR c, float a) { return UiAlpha(c, a < 0 ? 0 : a > 1 ? 1 : a); }
+
+// A slanted quad, its top `slant` to the right of its bottom (x0..x1 at mid-height), moved down by dy.
+static void vs_band_quad(float x0, float x1, float slant, float dy, D3DCOLOR c)
+{
+    const float xy[8] = { x0 + slant, dy, x1 + slant, dy, x0 - slant, UI_HEIGHT + dy, x1 - slant, UI_HEIGHT + dy };
+    UiQuadsAdd(xy, 0, 0, 1, 1, c);
+}
+
+// The sound for this many consoles (2-4).
+static void vs_sound_start(int n)
+{
+    const short *pcm = n >= 4 ? s_vsSound4 : n == 3 ? s_vsSound3 : s_vsSound2;
+    const u32 frames = n >= 4 ? sizeof(s_vsSound4) / 2 : n == 3 ? sizeof(s_vsSound3) / 2 : sizeof(s_vsSound2) / 2;
+    xb_audio_clip_play((const s16 *)pcm, frames, VS_SOUND_RATE, 1);
+}
+
+static void online_vs_draw(IDirect3DDevice9 *dev, const OnlineLobby *lb, float e, float total, int host)
+{
+    const float W = UI_WIDTH, H = UI_HEIGHT, s = W / 960.0f;
+    const int n = lb->count < 2 ? 2 : lb->count > ONLINE_ROOM_PLAYERS ? ONLINE_ROOM_PLAYERS : lb->count;
+    const float bw = W / n, slant = (n == 2 ? 40 : 30) * s, cy = 230 * s;
+    // (the avatars are 64-96 pixels: about 150, 130 and 112 across on screen, barely enlarged - 300 showed their pixels)
+    const float size = (n == 2 ? 112 : n == 3 ? 98 : 84) * s;
+    const float vsAt = VS_AV0 + n * VS_STEP + 0.05f, namesAt = vsAt + 0.3f, countAt = total - 3.6f, goAt = total - 0.6f;
+    float z = 1, fx = W * 0.5f, fy = H * 0.5f, shake = 0, flash = 0;
+    int k;
+    unsigned seed;
+    char t[48];
+    if (!s_vsWhite)
+    {
+        static const unsigned char white[4] = { 255, 255, 255, 255 };
+        s_vsWhite = UiImageCreate(dev, white, 1, 1);
+    }
+    // the camera: a punch-in towards each avatar as it lands, the VS's shake
+    for (k = 0; k < n; k++)
+    {
+        const float u = e - (VS_AV0 + VS_STEP * k + 0.3f);
+        if (u >= 0 && u < 0.35f)
+        {
+            const float zz = 1 + 0.16f * (1 - vs_ease(u / 0.35f));
+            if (zz > z) { z = zz; fx = k * bw + bw * 0.5f; fy = cy; }
+            if (u < 0.2f && 10 * (1 - u / 0.2f) > shake) shake = 10 * (1 - u / 0.2f);
+        }
+    }
+    {
+        const float tv = e - (vsAt + 0.14f);
+        if (tv > 0 && tv < 0.5f && 24 * (1 - tv / 0.5f) > shake) shake = 24 * (1 - tv / 0.5f);
+        if (tv > 0 && tv < 0.25f) flash = 0.85f * (1 - tv / 0.25f);
+        if (e >= VS_BOLT && e < VS_BOLT + 0.12f) flash = 0.9f;
+    }
+    UiRect(0, 0, W, H, D3DCOLOR_ARGB(255, 6, 6, 12));
+    if (e < VS_BANDS + 0.2f && e < VS_BOLT) UiRect(0, 0, W, H, D3DCOLOR_ARGB((int)(30 + 30 * sinf(e * 20)), 60, 0, 30));
+    UiSetScale(fx, fy, z);
+    UiSetShift(shake * sinf(e * 97) * s, shake * cosf(e * 83) * s, 1.0f);
+    // the bands slashing in (from above and below in turn), their stripes running, darkened a little
+    UiQuadsBegin(s_vsWhite);
+    for (k = 0; k < n; k++)
+    {
+        const float en = vs_ease((e - VS_BANDS - 0.07f * k) / 0.22f), dy = (1 - en) * H * 1.2f * (k % 2 ? 1 : -1);
+        const float x0 = k * bw - (k == 0 ? 60 * s : 0), x1 = (k + 1) * bw + (k == n - 1 ? 60 * s : 0), sp = 39 * s;
+        float xs, mv = fmodf(e * 160 * s, sp);
+        vs_band_quad(x0, x1, slant, dy, s_vsCol[k]);
+        for (xs = x0 + (k % 2 ? mv : sp - mv); xs + 10 * s < x1; xs += sp) vs_band_quad(xs, xs + 10 * s, slant, dy, D3DCOLOR_ARGB(22, 255, 255, 255));
+    }
+    UiQuadsEnd();
+    UiRect(0, 0, W, H, D3DCOLOR_ARGB(70, 0, 0, 0));
+    if (e >= VS_BOLT && e < VS_BOLT + 0.16f)
+    {
+        // the lightning across
+        float xy[40];
+        int m = 0;
+        float x = 0, y = H * 0.35f;
+        seed = (unsigned)(e * 1000);
+        while (x < W && m < 20) { xy[m * 2] = x; xy[m * 2 + 1] = y; m++; x += (40 + 50 * vs_rand(&seed)) * s; y += (vs_rand(&seed) - 0.5f) * 120 * s; }
+        UiPolyline(xy, m, 10 * s, 4, D3DCOLOR_ARGB(255, 200, 220, 255));
+        UiPolyline(xy, m, 4 * s, 1, 0xFFFFFFFF);
+    }
+    for (k = 0; k < n; k++)
+    {
+        // each avatar: the pillar of light and the energy coming together, the landing, its aura
+        const float cx = k * bw + bw * 0.5f, tc = VS_AV0 + VS_STEP * k, te = e - (tc + 0.3f);
+        const D3DCOLOR col = s_vsCol[k];
+        int j;
+        if (e >= tc && te < 0)
+        {
+            const float q = (e - tc) / 0.3f, pw = (8 + 60 * q) * s;
+            UiRect(cx - pw * 0.8f, 0, pw * 1.6f, cy, vs_a(col, 0.35f * q));
+            UiRect(cx - pw * 0.5f, 0, pw, cy + (H - cy) * q * 0.3f, vs_a(col, 0.8f * q));
+            UiRect(cx - pw / 6, 0, pw / 3, cy, vs_a(0xFFFFFFFF, 0.9f * q));
+            seed = 5u + k * 977u;
+            for (j = 0; j < 30; j++)
+            {
+                const float ang = vs_rand(&seed) * 6.2832f, r0 = (200 + 220 * vs_rand(&seed)) * s * (1 - q);
+                UiLine(cx + cosf(ang) * r0, cy + sinf(ang) * r0, cx + cosf(ang) * (r0 + 40 * s), cy + sinf(ang) * (r0 + 40 * s), 3 * s, vs_a(0xFFFFFFFF, 0.85f * q));
+            }
+            UiCircle(cx, cy, 30 * s * q, vs_a(0xFFFFFFFF, q));
+            continue;
+        }
+        if (e < tc) continue;
+        if (te < 0.6f)
+        {
+            for (j = 0; j < 2; j++)
+            {
+                const float u = (te - j * 0.08f) / 0.5f, r = (30 + 380 * vs_ease(u)) * s;
+                if (u > 0 && u < 1) UiRoundRing(cx - r, cy - r * 0.9f, 2 * r, 1.8f * r, r, (14 * (1 - u) + 2) * s, vs_a(0xFFFFFFFF, 1 - u));
+            }
+            seed = 9u + k * 131u;
+            for (j = 0; j < 40; j++)
+            {
+                const float ang = vs_rand(&seed) * 6.2832f, d = (250 + 450 * vs_rand(&seed)) * s * te;
+                const float x = cx + cosf(ang) * d, y = cy + sinf(ang) * d + 400 * s * te * te;
+                UiLine(x, y, x - cosf(ang) * 16 * s, y - sinf(ang) * 16 * s, 3 * s, vs_a(D3DCOLOR_ARGB(255, 255, 225, 140), 1 - te / 0.6f));
+            }
+        }
+        {
+            // the aura: flames of its colour turning round the ring, embers rising
+            const float a = te / 0.25f > 1 ? 1 : te / 0.25f;
+            for (j = 0; j < 14; j++)
+            {
+                const float ang = e * 2.2f + j * 0.4488f, r = size * 0.5f + (18 + 10 * sinf(e * 9 + j * 1.7f)) * s;
+                const float fx2 = cx + cosf(ang) * r, fy2 = cy + sinf(ang) * r * 0.95f, rr = (26 + 8 * sinf(e * 7 + j)) * s;
+                UiCircle(fx2, fy2, rr * 1.3f, vs_a(col, 0.18f * a));
+                UiCircle(fx2, fy2, rr, vs_a(col, 0.35f * a));
+            }
+            UiRoundRing(cx - size * 0.5f - 18 * s, cy - size * 0.5f - 18 * s, size + 36 * s, size + 36 * s, size * 0.5f + 18 * s, 10 * s, vs_a(0xFFFFFFFF, 0.25f * a));
+            seed = 21u + k * 53u;
+            for (j = 0; j < 16; j++)
+            {
+                const float ph = fmodf(e * 0.8f + vs_rand(&seed), 1.0f);
+                const float ex = cx + (vs_rand(&seed) - 0.5f) * size * 1.2f + sinf(e * 3 + j) * 6 * s, ey = cy + size * 0.5f - ph * size * 1.3f;
+                UiCircle(ex, ey, 3 * s * (1 - ph), vs_a(D3DCOLOR_ARGB(255, 255, 230, 160), 0.9f * (1 - ph) * a));
+            }
+        }
+        {
+            const float sc = vs_back(te / 0.35f), r = size * 0.5f * (sc < 0.05f ? 0.05f : sc), rw = size / 22;
+            UiRoundRing(cx - r - 2 * rw, cy - r - 2 * rw, 2 * r + 4 * rw, 2 * r + 4 * rw, r + 2 * rw, 2 * rw, 0xFFFFFFFF);
+            online_avatar(cx, cy, r, lb->avatar[k], lb->tag[k]);
+            if (te < 0.12f)
+            {
+                UiCircle(cx, cy, 160 * s, vs_a(0xFFFFFFFF, 0.5f * (1 - te / 0.12f)));
+                UiCircle(cx, cy, 110 * s, vs_a(0xFFFFFFFF, 0.8f * (1 - te / 0.12f)));
+            }
+        }
+    }
+    for (k = 0; k < n; k++)
+    {
+        // the names, a flag before each, sliding in
+        const float a = vs_ease((e - namesAt - 0.08f * k) / 0.25f);
+        if (a > 0)
+        {
+            const float fs = 21 * s, tw = UiTextWidth(UI_BOLD, fs, lb->tag[k]) + 56 * s, x = k * bw + bw * 0.5f - tw * 0.5f - (1 - a) * 80 * s, y = cy + size * 0.5f + 42 * s;
+            UiRoundRect(x, y - 19 * s, tw, 38 * s, 19 * s, vs_a(D3DCOLOR_ARGB(255, 0, 0, 0), 0.75f * a), vs_a(D3DCOLOR_ARGB(255, 0, 0, 0), 0.75f * a));
+            online_flag(x + 14 * s, y, 16 * s, online_country_index(lb->country[k]));
+            UiText(UI_BOLD, fs, x + 50 * s, y, vs_a(0xFFFFFFFF, a), lb->tag[k], UI_LEFT);
+        }
+    }
+    for (k = 1; k < n; k++)
+    {
+        // VS on each seam, falling from big, its shards flying
+        const float tv = vsAt + 0.08f * (k - 1), kv = (e - tv) / 0.14f;
+        if (kv > 0)
+        {
+            const float big = (n == 2 ? 150 : n == 3 ? 90 : 72) * s, sz = big * (1 + 3 * (1 - vs_ease(kv > 1 ? 1 : kv))), a = kv > 1 ? 1 : kv, tw = e - tv - 0.14f;
+            const float sx = k * bw;
+            UiText(UI_BOLD, sz, sx + 5 * s, cy + 8 * s, vs_a(D3DCOLOR_ARGB(255, 0, 0, 0), 0.8f * a), "VS", UI_CENTER);
+            UiText(UI_BOLD, sz, sx - 2 * s, cy - 2 * s, vs_a(D3DCOLOR_ARGB(255, 130, 40, 0), a), "VS", UI_CENTER);
+            UiText(UI_BOLD, sz, sx, cy, vs_a(D3DCOLOR_ARGB(255, 255, 230, 90), a), "VS", UI_CENTER);
+            if (tw > 0 && tw < 0.6f)
+            {
+                int j;
+                seed = 31u * k;
+                UiQuadsBegin(s_vsWhite);
+                for (j = 0; j < 26; j++)
+                {
+                    const float ang = vs_rand(&seed) * 6.2832f, v = (300 + 600 * vs_rand(&seed)) * s, sh = (6 + 10 * vs_rand(&seed)) * s;
+                    const float x = sx + cosf(ang) * v * tw, y = cy + sinf(ang) * v * tw + 500 * s * tw * tw;
+                    const float xy[6] = { x, y - sh, x + sh * 0.6f, y, x, y + sh * 0.4f }, uv[6] = { 0, 0, 1, 0, 0, 1 };
+                    UiTrisAdd(xy, uv, vs_a(D3DCOLOR_ARGB(255, 230, 240, 255), 0.9f * (1 - tw / 0.6f)));
+                }
+                UiQuadsEnd();
+            }
+        }
+    }
+    UiSetShift(0, 0, 1.0f);
+    UiSetScale(0, 0, 1.0f);
+    if (e > namesAt)
+    {
+        // the game, dropping in at the top
+        const float g = vs_ease((e - namesAt) / 0.3f), y = (34 - (1 - g) * 80) * s, tw = UiTextWidth(UI_BOLD, 22 * s, lb->game) + 48 * s;
+        UiRoundRect(W * 0.5f - tw * 0.5f, y - 20 * s, tw, 40 * s, 10 * s, D3DCOLOR_ARGB(200, 0, 0, 0), D3DCOLOR_ARGB(200, 0, 0, 0));
+        UiText(UI_BOLD, 22 * s, W * 0.5f, y, 0xFFFFFFFF, lb->game, UI_CENTER);
+    }
+    if (e >= countAt && e < goAt)
+    {
+        // 3, 2, 1: a second each, each zooming in
+        const int num = 3 - (int)(e - countAt);
+        const float f = fmodf(e - countAt, 1.0f), zz = 1.7f - 0.7f * vs_ease(f * 3);
+        _snprintf(t, sizeof(t), "%d", num < 1 ? 1 : num);
+        UiText(UI_BOLD, 64 * s * zz, W * 0.5f + 3 * s, H - 46 * s, vs_a(D3DCOLOR_ARGB(255, 0, 0, 0), 1 - (f > 0.8f ? (f - 0.8f) / 0.2f : 0)), t, UI_CENTER);
+        UiText(UI_BOLD, 64 * s * zz, W * 0.5f, H - 50 * s, vs_a(0xFFFFFFFF, 1 - (f > 0.8f ? (f - 0.8f) / 0.2f : 0)), t, UI_CENTER);
+    }
+    if (e >= goAt)
+    {
+        const float zz = 1 + 0.3f * (1 - vs_ease((e - goAt) / 0.2f));
+        UiText(UI_BOLD, 60 * s * zz, W * 0.5f + 3 * s, H - 48 * s, D3DCOLOR_ARGB(255, 120, 30, 0), Tr(T_VS_GO), UI_CENTER);
+        UiText(UI_BOLD, 60 * s * zz, W * 0.5f, H - 52 * s, D3DCOLOR_ARGB(255, 255, 235, 90), Tr(T_VS_GO), UI_CENTER);
+    }
+    if (flash > 0) UiRect(0, 0, W, H, vs_a(0xFFFFFFFF, flash));
+    if (e > total - 0.35f) UiRect(0, 0, W, H, vs_a(D3DCOLOR_ARGB(255, 0, 0, 0), vs_ease((e - (total - 0.35f)) / 0.35f)));
+    if (host && e < goAt) UiScreenFooterSmall(Tr(T_FOOT_VS_HOST));
+}
+
+// ---- The room's seats in the VS's style (proto_sala_vs.mp4, 2026-12-24): slanted bands in the N64 colours, dark and
+// striped while waiting, the colour rising when ready; "ready" as the VS's landing (a pillar of light, the impact,
+// the aura) and then "LISTO" stamped; a player coming in drops in from above. Each place's state by its slot. ----
+#define SEAT_SLANT 14.0f
+static void x360_case(const char *src, char *o, int size, int upper);   // (with the Xbox 360 home, below)
+struct SeatAnim { char who[ONLINE_TAG_MAX + 4]; int ready; DWORD inAt, readyAt, offAt; };
+static SeatAnim s_seatAnim[ONLINE_ROOM_PLAYERS];
+
+// Part of a seat's band between rows y0..y1 (sy..sy+h the band's height), its top SEAT_SLANT to the right.
+static void seat_quad(float sx, float cw, float sy, float h, float y0, float y1, float x0off, float x1off, D3DCOLOR c)
+{
+    const float l0 = sx + SEAT_SLANT - 2 * SEAT_SLANT * (y0 - sy) / h, l1 = sx + SEAT_SLANT - 2 * SEAT_SLANT * (y1 - sy) / h;
+    const float xy[8] = { l0 + x0off, y0, l0 + x1off, y0, l1 + x0off, y1, l1 + x1off, y1 };
+    (void)cw;
+    UiQuadsAdd(xy, 0, 0, 1, 1, c);
+}
+
+// A seat's band: dark, its stripes running, `level` (0-1) of its colour risen from the bottom (a white edge while it rises).
+static void seat_band(float sx, float cw, float sy, float h, D3DCOLOR col, float level, int stripeA)
+{
+    const float sp = 22, mv = fmodf(UiTime() * 60, sp);
+    float xs;
+    UiQuadsBegin(s_vsWhite);
+    seat_quad(sx, cw, sy, h, sy, sy + h, 0, cw, D3DCOLOR_ARGB(235, 26, 28, 38));
+    if (level > 0)
+    {
+        const float top = sy + h - h * (level > 1 ? 1 : level);
+        seat_quad(sx, cw, sy, h, top, sy + h, 0, cw, col);
+        if (level < 1) seat_quad(sx, cw, sy, h, top - 2, top + 2, 0, cw, D3DCOLOR_ARGB(230, 255, 255, 255));
+    }
+    for (xs = mv; xs + 5 < cw; xs += sp) seat_quad(sx, cw, sy, h, sy, sy + h, xs, xs + 5, D3DCOLOR_ARGB(stripeA, 255, 255, 255));
+    UiQuadsEnd();
+}
+
+// The ready sound (xb_vs_sounds.h): the pillar's charge, the landing, the latch, the stamp - the music left playing.
+static void seat_ready_sound(void) { xb_audio_clip_play((const s16 *)s_readySound, sizeof(s_readySound) / 2, VS_SOUND_RATE, 1, 0); }
+
 static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
 {
     std::string file = hostFile;
@@ -16564,6 +17366,7 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
     int typing = 0, ready = 0;                    // X: the keyboard open; Y: this console's players ready
     DWORD scrollAt = 0;
     char coverKey[16] = "";                       // the game's box art (the countdown shows it)
+    int vsOn = 0;                                 // the VS's sound playing (a countdown of VS_MIN_S at least)
     // The game's online HD pack (MenuOnlineHdPack): looked for once the ROM is known, whether this console has it told
     // to the room; when every console has it the game uses it.
     int hdKnown = 0, hdHas = 0, hdHave = 0;
@@ -16584,6 +17387,7 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
         WORD down = UiInputPoll(&in);
         int r = got ? got : OnlineRoomPoll();
         char t[96];
+        float nameX = x;
         got = 0;
         if (r < 0)
         {
@@ -16609,9 +17413,12 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
             OnlineRoomHd(hdHas && hdHave);
             if (hdHas) H64_INFO("[online] room: HD pack %s %s", hdFile, hdHave ? "here" : "not here");
         }
+        if (lb->countdown >= VS_MIN_S && !vsOn) { vs_sound_start(lb->count); vsOn = 1; }
+        else if (!lb->countdown && vsOn && r != 2) { xb_audio_clip_stop(1); vsOn = 0; }   // called off: the music back
         if (r == 2)
         {
             int j;
+            if (vsOn) { xb_audio_clip_stop(0); vsOn = 0; }   // (the game's sound next)
             for (j = 0; j < lb->count; j++)
                 if (j != lb->mine) recent_add(lb->tag[j], lb->avatar[j], lb->game);   // Players: "played with them lately"
             s_onlineLaunch = s_onlineFile = file;
@@ -16628,8 +17435,9 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
         if (newAt && chimes < 3 && GetTickCount() - newAt >= (DWORD)chimes * 320) { xb_audio_ui_sound_instead(XB_SFX_NOTIFY); chimes++; }
         if (pick >= lb->count) pick = lb->count > 1 ? 1 : 0;
         if ((down & XINPUT_GAMEPAD_B) && typing) { typing = 0; xb_audio_ui_sound(XB_SFX_BACK); UiInputInit(&in); continue; }
-        if (down & XINPUT_GAMEPAD_B) { OnlineRoomClose(); xb_audio_ui_sound(XB_SFX_BACK); return 0; }
-        if (!typing && (down & XINPUT_GAMEPAD_X)) { typing = 1; xb_audio_ui_sound(XB_SFX_SELECT); UiInputInit(&in); continue; }
+        if ((down & XINPUT_GAMEPAD_B) && host && lb->countdown) { OnlineRoomCancel(); xb_audio_ui_sound(XB_SFX_BACK); UiInputInit(&in); continue; }   // the start called off
+        if (down & XINPUT_GAMEPAD_B) { if (vsOn) { xb_audio_clip_stop(1); vsOn = 0; } OnlineRoomClose(); xb_audio_ui_sound(XB_SFX_BACK); return 0; }
+        if (!typing && ((down & XINPUT_GAMEPAD_X) || UiChatpadPending())) { typing = 1; xb_audio_ui_sound(XB_SFX_SELECT); UiInputInit(&in); continue; }   // (or typing on the Chatpad)
         if (!typing && (down & XINPUT_GAMEPAD_Y) && !lb->countdown)
         {
             // Y: ready or not (told to the room as a line of its chat).
@@ -16648,7 +17456,7 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
         if (host && !lb->countdown)
         {
             // START: only with everyone ready.
-            if ((down & XINPUT_GAMEPAD_START) && room_all_ready(lb) && !said) { saidAt = GetTickCount() | 1; OnlineRoomStart(); xb_audio_ui_sound(XB_SFX_SELECT); }
+            if ((down & XINPUT_GAMEPAD_START) && room_all_ready(lb) && !said) { saidAt = GetTickCount() | 1; OnlineRoomStart(VS_SECONDS); xb_audio_ui_sound(XB_SFX_SELECT); }
             else if ((down & XINPUT_GAMEPAD_START) && !room_all_ready(lb)) xb_audio_ui_sound(XB_SFX_ERROR);
             if ((down & XINPUT_GAMEPAD_LEFT_SHOULDER) && lb->count > 1) { pick = pick + 1 < lb->count ? pick + 1 : 1; xb_audio_ui_sound(XB_SFX_MOVE); }
             if ((down & XINPUT_GAMEPAD_BACK) && pick > 0 && pick < lb->count)
@@ -16672,7 +17480,8 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
             static BYTE rtWas, ltWas;
             const int ok = XInputGetState(0, &st) == ERROR_SUCCESS;
             const BYTE rt = ok ? st.Gamepad.bRightTrigger : 0, lt = ok ? st.Gamepad.bLeftTrigger : 0;
-            if (typing && rt > 128 && rtWas <= 128 && text[0]) { OnlineRoomSay(text); text[0] = 0; xb_audio_ui_sound(XB_SFX_SELECT); }
+            if (typing && ((rt > 128 && rtWas <= 128) || kb.enter) && text[0]) { OnlineRoomSay(text); text[0] = 0; xb_audio_ui_sound(XB_SFX_SELECT); }
+            kb.enter = 0;
             if (typing && lt > 128 && ltWas <= 128) kbd_toggle_emoji(&kb);
             else if (lt > 128 && ltWas <= 128 && !lb->countdown && lb->mine < lb->count)
             {
@@ -16709,21 +17518,26 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
         online_begin(dev, __FUNCTION__);
         UiBackdrop();
         browser_effect();
-        UiText(UI_BOLD, 30, x, y - 40, UI_COL_TEXT, lb->name[0] ? lb->name : Tr(T_ONLINE_PLAY), UI_LEFT);
+        {
+            // The game's box before the room's name (no Laika here: the room is the players')
+            int loads = 1, bw2 = 0, bh2 = 0;
+            IDirect3DTexture9 *box = coverKey[0] && coverKey[0] != '-' ? room_cover(dev, coverKey, &loads, &bw2, &bh2) : NULL;
+            nameX = x;
+            if (box && bw2 > 0 && bh2 > 0)
+            {
+                const float dh = 46, dw = bw2 * dh / bh2;
+                UiImage(box, x, y - 64, dw, dh, 6, 0xFFFFFFFF);
+                nameX = x + dw + 14;
+            }
+        }
+        UiText(UI_BOLD, 30, nameX, y - 40, UI_COL_TEXT, lb->name[0] ? lb->name : Tr(T_ONLINE_PLAY), UI_LEFT);
         UiText(UI_REGULAR, 18, x + w, y - 40, UI_COL_ACCENT_HI, lb->game, UI_RIGHT);
         edge_glow(x, y, w, h, 22);
         UiPanel(x, y, w, h, 22);
         {
-            // Laika lying on the panel's top edge, in the middle between the room's name and its game, her tail wagging
-            static Laika rest;
-            const float l = x + UiTextWidth(UI_BOLD, 30, lb->name[0] ? lb->name : Tr(T_ONLINE_PLAY)), r = x + w - UiTextWidth(UI_REGULAR, 18, lb->game);
-            laika_rest(&rest, (l + r) * 0.5f, y + 1, 0.62f, 0);
-            laika_draw(&rest, UiTime());
-        }
-        {
             // How full: "Free 2/4" (green) or "Full 4/4" (red), after the room's name.
             const int full = lb->players >= places;
-            const float nx = x + UiTextWidth(UI_BOLD, 30, lb->name[0] ? lb->name : Tr(T_ONLINE_PLAY)) + 16;
+            const float nx = nameX + UiTextWidth(UI_BOLD, 30, lb->name[0] ? lb->name : Tr(T_ONLINE_PLAY)) + 16;
             float pw;
             _snprintf(t, sizeof(t) - 1, "%s " UI_CH_MIDDOT " %d/%d", Tr(full ? T_ONLINE_ROOM_FULLTAG : T_ONLINE_ROOM_FREE), lb->players, places);
             t[sizeof(t) - 1] = 0;
@@ -16758,13 +17572,37 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
             t[sizeof(t) - 1] = 0;
             UiText(UI_BOLD, 13, chipX + 42, y + 33, taken ? UI_COL_TEXT : UI_COL_TEXT3, t, UI_CENTER);
             if (taken) { people++; readyN += rd; }
+            if (!s_vsWhite)
+            {
+                static const unsigned char white[4] = { 255, 255, 255, 255 };
+                s_vsWhite = UiImageCreate(dev, white, 1, 1);
+            }
+            {
+                // this place's animations: who sits there (one coming in drops in), ready or not (the landing, the drain)
+                SeatAnim *a = &s_seatAnim[slot & 3];
+                const char *who = taken ? (sub ? "~" : lb->tag[k]) : "";
+                if (strcmp(a->who, who))
+                {
+                    strncpy(a->who, who, sizeof(a->who) - 1);
+                    a->who[sizeof(a->who) - 1] = 0;
+                    a->inAt = taken && !sub ? GetTickCount() | 1 : 0;
+                    a->ready = rd;
+                    a->readyAt = a->offAt = 0;
+                }
+                else if (rd != a->ready)
+                {
+                    a->ready = rd;
+                    if (rd) { a->readyAt = GetTickCount() | 1; a->offAt = 0; seat_ready_sound(); }
+                    else { a->offAt = GetTickCount() | 1; a->readyAt = 0; }
+                }
+            }
             if (!taken)
             {
-                // A free place: "+", waiting for a player, how to fill it.
-                UiRoundRect(sx, sy, cw, seatH, 18, D3DCOLOR_ARGB(110, 10, 12, 22), D3DCOLOR_ARGB(110, 10, 12, 22));
-                UiRoundRing(sx, sy, cw, seatH, 18, 1.0f, D3DCOLOR_ARGB(50, 255, 255, 255));
-                UiRoundRing(mx - 28, sy + 40, 56, 56, 28, 2.0f, D3DCOLOR_ARGB(110, 255, 255, 255));
-                UiText(UI_REGULAR, 36, mx, sy + 67, UI_COL_TEXT3, "+", UI_CENTER);
+                // A free place: dark, striped, "+" breathing, waiting for a player, how to fill it.
+                const float br = 0.5f + 0.5f * sinf(UiTime() * 3 + slot);
+                seat_band(sx, cw, sy, seatH, sc, 0, 10);
+                UiRoundRing(mx - 28, sy + 40, 56, 56, 28, 2.5f, D3DCOLOR_ARGB((int)(90 + 100 * br), 255, 255, 255));
+                UiText(UI_REGULAR, 36, mx, sy + 67, D3DCOLOR_ARGB((int)(140 + 100 * br), 255, 255, 255), "+", UI_CENTER);
                 UiText(UI_BOLD, 16, mx, sy + 124, UI_COL_TEXT2, Tr(T_ROOM_WAITING), UI_CENTER);
                 UiText(UI_REGULAR, 12, mx, sy + 148, UI_COL_TEXT3, Tr(T_ROOM_INVITE_HINT), UI_CENTER);
                 UiText(UI_REGULAR, 12, mx, sy + 166, UI_COL_TEXT3, Tr(T_ROOM_LOCAL_HINT), UI_CENTER);
@@ -16773,14 +17611,64 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
                 UiText(UI_BOLD, 14, mx, sy + seatH - 25, sc, pn, UI_CENTER);
                 continue;
             }
-            // Its card: the colour band with "P<n>" (the host's crown, "YOU" on this console's own), lit when it is mine
-            // or the host picked it (LB) to send out (BACK).
-            if (me || sel) UiShadow(sx, sy, cw, seatH, 18, 16, UiAlpha(sel ? UI_COL_ACCENT_HI : sc, 0.45f));
-            UiRoundRect(sx, sy, cw, seatH, 18, D3DCOLOR_ARGB(225, 12, 14, 26), D3DCOLOR_ARGB(225, 12, 14, 26));
-            UiRoundRect(sx, sy, cw, 34, 18, sc, sc);
-            UiRect(sx, sy + 17, cw, 17, sc);
-            UiRoundRing(sx, sy, cw, seatH, 18, me || sel ? 2.5f : 1.0f, sel ? UI_COL_ACCENT_HI : UiAlpha(sc, me ? 1.0f : 0.6f));
-            UiText(UI_BOLD, 16, sx + 14, sy + 17, ink, pn, UI_LEFT);
+            // Its band (proto_sala_vs): dark and striped while waiting, its colour risen when ready; "P<n>" (the host's
+            // crown, "YOU" on this console's own); outlined when it is mine or the host picked it (LB) to send out (BACK).
+            const SeatAnim *an = &s_seatAnim[slot & 3];
+            const float now = (float)GetTickCount();
+            const float uIn = an->inAt ? (now - an->inAt) / 1000.0f : 9, uRd = an->readyAt ? (now - an->readyAt) / 1000.0f : 9;
+            const float uOff = an->offAt ? (now - an->offAt) / 1000.0f : 9;
+            const float level = rd ? (uRd < 0.3f ? 0 : vs_ease((uRd - 0.3f) / 0.2f)) : (uOff < 0.25f ? 1 - uOff / 0.25f : 0);
+            const float avy = sy + 82;
+            UiSetShift(0, (1 - vs_ease(uIn / 0.25f)) * -420, 1.0f);   // (coming in: dropped from above)
+            if (me || sel) UiShadow(sx, sy, cw, seatH, 4, 16, UiAlpha(sel ? UI_COL_ACCENT_HI : sc, 0.45f));
+            seat_band(sx, cw, sy, seatH, sc, level, 18);
+            {
+                const float ol[10] = { sx + SEAT_SLANT, sy, sx + cw + SEAT_SLANT, sy, sx + cw - SEAT_SLANT, sy + seatH, sx - SEAT_SLANT, sy + seatH, sx + SEAT_SLANT, sy };
+                UiPolyline(ol, 5, me || sel ? 2.5f : 1.0f, 1, sel ? UI_COL_ACCENT_HI : me ? 0xFFFFFFFF : D3DCOLOR_ARGB(60, 255, 255, 255));
+            }
+            if (rd && uRd < 0.3f)
+            {
+                // the pillar of light coming down on the avatar, energy gathering
+                const float q = uRd / 0.3f, pw = 6 + 40 * q;
+                int j;
+                unsigned seed = 7u + slot * 13u;
+                UiRect(mx - pw * 0.5f, 0, pw, avy, UiAlpha(sc, 0.8f * q));
+                UiRect(mx - pw / 6, 0, pw / 3, avy, UiAlpha(0xFFFFFFFF, 0.9f * q));
+                for (j = 0; j < 18; j++)
+                {
+                    const float ang = vs_rand(&seed) * 6.2832f, r0 = (90 + 90 * vs_rand(&seed)) * (1 - q);
+                    UiLine(mx + cosf(ang) * r0, avy + sinf(ang) * r0, mx + cosf(ang) * (r0 + 22), avy + sinf(ang) * (r0 + 22), 2, UiAlpha(0xFFFFFFFF, 0.85f * q));
+                }
+            }
+            if (rd && uRd >= 0.3f && uRd < 0.8f)
+            {
+                // the landing: two rings and sparks
+                const float te = uRd - 0.3f;
+                int j;
+                unsigned seed = 9u + slot * 31u;
+                for (j = 0; j < 2; j++)
+                {
+                    const float v = (te - j * 0.07f) / 0.45f, rr = 30 + 150 * vs_ease(v);
+                    if (v > 0 && v < 1) UiRoundRing(mx - rr, avy - rr, 2 * rr, 2 * rr, rr, 8 * (1 - v) + 2, UiAlpha(0xFFFFFFFF, 1 - v));
+                }
+                for (j = 0; j < 24; j++)
+                {
+                    const float ang = vs_rand(&seed) * 6.2832f, v = 120 + 200 * vs_rand(&seed);
+                    const float px2 = mx + cosf(ang) * v * te, py2 = avy + sinf(ang) * v * te + 260 * te * te;
+                    UiLine(px2, py2, px2 - cosf(ang) * 9, py2 - sinf(ang) * 9, 2, UiAlpha(D3DCOLOR_ARGB(255, 255, 225, 140), 1 - te / 0.5f));
+                }
+            }
+            if (rd && level >= 1)
+            {
+                // the aura: flames of its colour turning round the avatar
+                int j;
+                for (j = 0; j < 10; j++)
+                {
+                    const float ang = UiTime() * 2.4f + j * 0.6283f, rr = 46 + 4 * sinf(UiTime() * 9 + j);
+                    UiCircle(mx + cosf(ang) * rr, avy + sinf(ang) * rr, 12, D3DCOLOR_ARGB(70, 255, 255, 255));
+                }
+            }
+            UiText(UI_BOLD, 16, sx + 14 + SEAT_SLANT, sy + 17, 0xFFFFFFFF, pn, UI_LEFT);
             if (k == 0 && !sub)
             {
                 // The host's crown.
@@ -16820,7 +17708,13 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
                 const int bars = !ms ? 0 : ms < 60 ? 4 : ms < 110 ? 3 : ms < 170 ? 2 : 1;
                 const float hw = (k == 0 ? UiTextWidth(UI_REGULAR, 14, Tr(T_ONLINE_HOST)) + 8 : 0) + 22, bx = mx - hw * 0.5f;
                 int b;
-                online_avatar(mx, sy + 82, 36, lb->avatar[k], lb->tag[k]);
+                {
+                    // the avatar in its white ring; waiting: dimmed; landing: popping in
+                    const float pop = rd && uRd >= 0.3f && uRd < 0.6f ? vs_back((uRd - 0.3f) / 0.3f) : 1.0f, ar = 36 * pop;
+                    UiRoundRing(mx - ar - 5, avy - ar - 5, 2 * ar + 10, 2 * ar + 10, ar + 5, 3.5f, rd && uRd >= 0.3f ? 0xFFFFFFFF : D3DCOLOR_ARGB(255, 150, 150, 160));
+                    online_avatar(mx, avy, ar, lb->avatar[k], lb->tag[k]);
+                    if (!rd || uRd < 0.3f) UiCircle(mx, avy, ar + 1, D3DCOLOR_ARGB(120, 10, 12, 20));
+                }
                 UiText(UI_BOLD, 18, mx, sy + 136, me ? UI_COL_ACCENT_HI : UI_COL_TEXT, lb->tag[k], UI_CENTER);
                 if (!online_flag(bx, sy + 159, 13, online_country_index(lb->country[k])) && lb->country[k][0] && strcmp(lb->country[k], "--"))
                     UiText(UI_BOLD, 12, bx, sy + 159, UI_COL_TEXT3, lb->country[k], UI_LEFT);
@@ -16840,6 +17734,19 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
                 UiRoundRing(sx + 12, ry2, cw - 24, 26, 13, 1.0f, rd ? ONLINE_GREEN : D3DCOLOR_ARGB(200, 255, 196, 70));
                 UiText(UI_BOLD, 13, mx, ry2 + 13, rd ? ONLINE_GREEN : D3DCOLOR_ARGB(255, 255, 196, 70), Tr(rd ? T_ROOM_READY : k == lb->mine ? T_ROOM_PRESS_Y : T_ROOM_NOT_READY), UI_CENTER);
             }
+            if (rd && uRd >= 0.6f && uRd < 1.8f)
+            {
+                // "LISTO" stamped down on the band: big to its size, then fading
+                const float us = uRd - 0.6f, z = 1 + 1.6f * (1 - vs_ease(us / 0.18f)), al = us > 1.4f ? 1 - (us - 1.4f) / 0.4f : 1;
+                char st[32];
+                float tw;
+                x360_case(Tr(T_ROOM_READY), st, (int)sizeof(st), 1);
+                tw = UiTextWidth(UI_BOLD, 26 * z, st) + 30 * z;
+                UiRoundRect(mx - tw * 0.5f, sy + 108 - 22 * z, tw, 44 * z, 10, UiAlpha(D3DCOLOR_ARGB(255, 20, 160, 60), 0.9f * al), UiAlpha(D3DCOLOR_ARGB(255, 16, 130, 50), 0.9f * al));
+                UiRoundRing(mx - tw * 0.5f, sy + 108 - 22 * z, tw, 44 * z, 10, 3, UiAlpha(0xFFFFFFFF, al));
+                UiText(UI_BOLD, 26 * z, mx, sy + 108, UiAlpha(0xFFFFFFFF, al), st, UI_CENTER);
+            }
+            UiSetShift(0, 0, 1.0f);
             if (sub) { if (++sub > lb->local[k] - 1) { sub = 0; k++; } }
             else if (lb->local[k] > 1) sub = 1;   // its local players next
             else k++;
@@ -16852,10 +17759,12 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
         {
             // The start bar: green for the host once two or more are in and all ready, else what is awaited.
             const int can = host && lb->count >= 2 && readyN == people;
-            if (can) UiShadow(x + 20, lowY, leftW - 40, 50, 18, 14, D3DCOLOR_ARGB(110, 80, 210, 120));
-            UiRoundRect(x + 20, lowY, leftW - 40, 50, 18, can ? D3DCOLOR_ARGB(235, 40, 150, 80) : D3DCOLOR_ARGB(200, 40, 44, 60), can ? D3DCOLOR_ARGB(235, 34, 130, 70) : D3DCOLOR_ARGB(200, 36, 40, 54));
-            UiRoundRing(x + 20, lowY, leftW - 40, 50, 18, can ? 2.0f : 1.0f, can ? ONLINE_GREEN : D3DCOLOR_ARGB(50, 255, 255, 255));
-            UiText(UI_BOLD, 19, cx, lowY + 25, can ? UI_COL_TEXT : UI_COL_TEXT2,
+            // (the room's style: gold and breathing once it can start)
+            const float br = 0.5f + 0.5f * sinf(UiTime() * 6);
+            if (can) UiShadow(x + 20, lowY, leftW - 40, 50, 25, 18, D3DCOLOR_ARGB((int)(110 + 80 * br), 255, 200, 60));
+            UiRoundRect(x + 20, lowY, leftW - 40, 50, 25, can ? D3DCOLOR_ARGB(255, 245, 185, 40) : D3DCOLOR_ARGB(200, 40, 44, 60), can ? D3DCOLOR_ARGB(255, 226, 158, 24) : D3DCOLOR_ARGB(200, 36, 40, 54));
+            UiRoundRing(x + 20, lowY, leftW - 40, 50, 25, can ? 2.0f : 1.0f, can ? D3DCOLOR_ARGB(255, 255, 235, 150) : D3DCOLOR_ARGB(50, 255, 255, 255));
+            UiText(UI_BOLD, 19, cx, lowY + 25, can ? D3DCOLOR_ARGB(255, 60, 30, 0) : UI_COL_TEXT2,
                    Tr(!host ? T_ONLINE_WAIT_HOST : lb->count < 2 ? T_ONLINE_NEED_TWO : readyN < people ? T_ROOM_START_WAIT : T_ROOM_START), UI_CENTER);
             if (hdHas)
             {
@@ -16962,8 +17871,10 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
             t[sizeof(t) - 1] = 0;
             UiToast(t, (float)(GetTickCount() - newAt), 5000.0f);
         }
-        // The countdown, over everything: the game's box art (its name when there is none), the seconds under it.
-        if (lb->countdown)
+        // The countdown, over everything: the VS (VS_SECONDS from this LAIKA's host); a short one (an older host): the
+        // game's box art (its name when there is none), the seconds under it.
+        if (lb->countdown >= VS_MIN_S) online_vs_draw(dev, lb, (GetTickCount() - lb->countAt) / 1000.0f, (float)lb->countdown, host);
+        else if (lb->countdown)
         {
             const int left = lb->countdown - (int)((GetTickCount() - lb->countAt) / 1000);
             const float frac = ((GetTickCount() - lb->countAt) % 1000) / 1000.0f, mx = UI_WIDTH * 0.5f, my = UI_HEIGHT * 0.5f;
@@ -16981,7 +17892,7 @@ static int online_lobby_run(IDirect3DDevice9 *dev, const std::string &hostFile)
             _snprintf(t, sizeof(t), "%d", left > 0 ? left : 1);
             UiText(UI_BOLD, 130 - 36 * frac, mx, my + 130, UiAlpha(UI_COL_ACCENT_HI, 1.0f - frac * 0.6f), t, UI_CENTER);
         }
-        UiScreenFooterSmall(Tr(typing ? T_FOOT_ROOM_TYPING : host ? T_FOOT_ROOM_HOST : T_FOOT_ROOM));
+        if (lb->countdown < VS_MIN_S) UiScreenFooterSmall(Tr(typing ? T_FOOT_ROOM_TYPING : host ? T_FOOT_ROOM_HOST : T_FOOT_ROOM));
         s_rsOwned = 1;   // the right stick is the room's (RS invites): not the music's volume here
         online_end();
         UiPresent(dev);
@@ -17118,13 +18029,14 @@ static void online_duration(int seconds, char *out, size_t size)
 // One of Play online's three columns: its panel, a ring around it while it has the controller, its title.
 static void online_column(float x, float y, float w, float h, const char *title, int focused)
 {
-    if (focused) edge_glow(x, y, w, h, 18);
-    UiPanel(x, y, w, h, 18);
-    if (focused) UiRoundRing(x, y, w, h, 18, 2, UiAlpha(UI_COL_ACCENT_HI, 0.8f));
+    // (12-24, proto_lobby A: as LAIKA Online's tiles - no glow nor network round; no borders either, user 12-24: the one
+    // with the controller lighter, its title white, the others darker, their titles dim)
+    // (12-25: round corners, 80 % opaque - the background a little through them)
+    if (focused) UiRoundRect(x, y, w, h, 14, D3DCOLOR_ARGB(204, 46, 52, 70), D3DCOLOR_ARGB(204, 32, 36, 50));
+    else UiRoundRect(x, y, w, h, 14, D3DCOLOR_ARGB(204, 30, 33, 45), D3DCOLOR_ARGB(204, 21, 24, 33));
     online_frame_note(x, y, w, h);
-    if (focused) net_border(x, y, w, h, 18, 1.0f);   // the one with the controller: the network round it
-    UiText(UI_BOLD, 20, x + 22, y + 26, focused ? UI_COL_ACCENT_HI : UI_COL_TEXT, title, UI_LEFT);
-    UiRect(x + 14, y + 48, w - 28, 1, UI_COL_LINE);
+    UiText(UI_BOLD, 18, x + 20, y + 26, focused ? UI_COL_TEXT : UI_COL_TEXT2, title, UI_LEFT);
+    UiRect(x + 14, y + 48, w - 28, 1, D3DCOLOR_ARGB(255, 56, 60, 76));
 }
 
 // ---- Play online's pieces (the lobby of 3.6: room cards, games with their time, LAIKA's notice, the older messages) ----
@@ -17502,6 +18414,7 @@ static int online_notice_of(const std::vector<OnlineChatLine> &chat)
 // xb_online.cpp for main.cpp).
 // Play online's rooms, Laika with you there too (her pictures loaded for it; kept already when the main menu or the
 // hub holds them), online_play_run the screen itself.
+static void globe_draw(float cx, float cy, float R, const std::vector<OnlineUser> &users, float tilt);   // (below, with the hub's)
 static int online_play_run(IDirect3DDevice9 *dev);
 static int online_play(IDirect3DDevice9 *dev)
 {
@@ -17524,14 +18437,17 @@ static int online_play_run(IDirect3DDevice9 *dev)
     UiInput in;
     DWORD readAt = 0;
     char text[84] = "";
-    const int userRows = 10, shown = 7;
+    const int shown = 7;
+    int userRows = 10;   // the players' rows that fit (worked out as it draws, 12-25: a row's room was left at the foot)
     // sel: the room picked, or past the rooms (n + i) the game i being played; top / gtop: the first card / game shown.
     int sel = 0, top = 0, gtop = 0, usel = 0, utop = 0, k, n, ng, nu, last = 0, focus = COL_ROOMS;
     int typing = 0;          // the chat's keyboard open (A on the chat; B closes it)
     // The quick messages (X on the chat, 3.6): an animated emoji and a quick chat text each, sent at once as "@eNN @qNN"
     // (every console reads the text in its own language).
-#define QUICK_N 10   // in rows of 4, the last two: let's talk on Discord, on Telegram
-    static const int quickEmoji[QUICK_N] = { 12, 20, 19, 1, 0, 3, 11, 16, 7, 14 }, quickText[QUICK_N] = { 6, 0, 1, 4, 27, 3, 28, 7, 32, 33 };
+#define QUICK_N 17   // in rows of 2; the last ones (12-24) what is written most in the chat: anyone to play, I'm in,
+                     // who for Mario Kart / Smash, I don't have that version, which version, GG
+    static const int quickEmoji[QUICK_N] = { 12, 20, 19, 1, 0, 3, 11, 16, 7, 14, 3, 8, 12, 17, 5, 4, 13 };
+    static const int quickText[QUICK_N] = { 6, 0, 1, 4, 27, 3, 28, 7, 32, 33, 40, 41, 42, 43, 44, 45, 46 };
     int quick = 0, qsel = 0;
     // The players' column picked: the player picked in the chat's place, its profile read once it stays picked a moment.
     std::map<std::string, OnlineStats> pvStats;
@@ -17666,8 +18582,9 @@ static int online_play_run(IDirect3DDevice9 *dev)
             const BYTE rt = padOk ? st.Gamepad.bRightTrigger : 0, lt = padOk ? st.Gamepad.bLeftTrigger : 0;
             kbd_input(&kb, down & ~(WORD)XINPUT_GAMEPAD_START);
             if (lt > 128 && ltWas <= 128) kbd_toggle_emoji(&kb);
-            if (rt > 128 && rtWas <= 128 && text[0])
+            if (((rt > 128 && rtWas <= 128) || kb.enter) && text[0])   // (or Enter on the Chatpad)
             {
+                kb.enter = 0;
                 if (OnlineChatSay(text)) { text[0] = 0; xb_audio_ui_sound(XB_SFX_SELECT); readAt = 0; back = newer = 0; }
                 else online_message(dev, Tr(T_ONLINE_PLAY), !strcmp(OnlineError(), "busy") ? Tr(T_ONLINE_CHAT_SOON) : online_error_text());
             }
@@ -17676,17 +18593,17 @@ static int online_play_run(IDirect3DDevice9 *dev)
         }
         else if (focus == COL_CHAT && quick)
         {
-            // The quick messages: the D-pad picks one (two rows of four), A sends it, X or B closes them.
+            // The quick messages: the D-pad picks one (rows of three), A sends it, X or B closes them.
             if (down & (XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_B)) { quick = 0; xb_audio_ui_sound(XB_SFX_BACK); }
             {
-                // rows of 4 (the last one shorter): left and right round its row, up and down to the row's same column
-                const int row = qsel / 4, rows = (QUICK_N + 3) / 4, inRow = row == rows - 1 ? QUICK_N - row * 4 : 4;
-                if (down & XINPUT_GAMEPAD_DPAD_LEFT) { qsel = row * 4 + (qsel % 4 + inRow - 1) % inRow; xb_audio_ui_sound(XB_SFX_MOVE); }
-                if (down & XINPUT_GAMEPAD_DPAD_RIGHT) { qsel = row * 4 + (qsel % 4 + 1) % inRow; xb_audio_ui_sound(XB_SFX_MOVE); }
+                // rows of 3 since 12-24 (the panel wide, the last row shorter): left and right round its row, up and down to its column
+                const int per = 3, row = qsel / per, rows = (QUICK_N + per - 1) / per, inRow = row == rows - 1 ? QUICK_N - row * per : per;
+                if (down & XINPUT_GAMEPAD_DPAD_LEFT) { qsel = row * per + (qsel % per + inRow - 1) % inRow; xb_audio_ui_sound(XB_SFX_MOVE); }
+                if (down & XINPUT_GAMEPAD_DPAD_RIGHT) { qsel = row * per + (qsel % per + 1) % inRow; xb_audio_ui_sound(XB_SFX_MOVE); }
                 if (down & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN))
                 {
-                    const int r2 = (row + ((down & XINPUT_GAMEPAD_DPAD_UP) ? rows - 1 : 1)) % rows, n2 = r2 == rows - 1 ? QUICK_N - r2 * 4 : 4;
-                    qsel = r2 * 4 + (qsel % 4 < n2 ? qsel % 4 : n2 - 1);
+                    const int r2 = (row + ((down & XINPUT_GAMEPAD_DPAD_UP) ? rows - 1 : 1)) % rows, n2 = r2 == rows - 1 ? QUICK_N - r2 * per : per;
+                    qsel = r2 * per + (qsel % per < n2 ? qsel % per : n2 - 1);
                     xb_audio_ui_sound(XB_SFX_MOVE);
                 }
             }
@@ -17704,7 +18621,7 @@ static int online_play_run(IDirect3DDevice9 *dev)
         {
             // The chat without its keyboard: up and down go through its messages (older ones asked for once the first
             // one here is reached), Y back to the newest, A opens the keyboard, X the quick messages.
-            if (down & XINPUT_GAMEPAD_A) { typing = 1; back = newer = 0; xb_audio_ui_sound(XB_SFX_SELECT); }
+            if ((down & XINPUT_GAMEPAD_A) || UiChatpadPending()) { typing = 1; back = newer = 0; xb_audio_ui_sound(XB_SFX_SELECT); }   // (or typing on the Chatpad)
             if (down & XINPUT_GAMEPAD_X) { quick = 1; qsel = 0; xb_audio_ui_sound(XB_SFX_SELECT); }
             if ((down & XINPUT_GAMEPAD_Y) && back) { back = newer = 0; xb_audio_ui_sound(XB_SFX_ACTION); }
             if ((down & XINPUT_GAMEPAD_DPAD_UP) && (int)flow.size() > 1)
@@ -17813,13 +18730,7 @@ static int online_play_run(IDirect3DDevice9 *dev)
         online_begin(dev, __FUNCTION__);
         UiBackdrop();
         browser_effect();
-        UiOnlineLogo(x + 100, y - 38, 40);   // the LAIKA 64 ONLINE logo, top left
-        {
-            // Laika lying right of the logo, facing it, her tail wagging (a little smaller than before)
-            static Laika rest;
-            laika_rest(&rest, x + 300, y - 14, 0.5f, 1);
-            laika_draw(&rest, UiTime());
-        }
+        UiText(UI_REGULAR, 30, x, y - 38, UI_COL_TEXT, Tr(T_ONLINE_LOBBY_TITLE), UI_LEFT);   // (no logo nor Laika: 12-24)
         online_stats_line(x + w, y - 38, nu, n, ng);
         // ---- The left column: the rooms waiting as cards, the games being played under them (each with its time) ----
         {
@@ -17829,6 +18740,10 @@ static int online_play_run(IDirect3DDevice9 *dev)
             const int cardsFit = (int)((bottom0 - top0 - liveH + 8) / (ONLINE_ROW_H + 8)) > 0 ? (int)((bottom0 - top0 - liveH + 8) / (ONLINE_ROW_H + 8)) : 1;
             float ly;
             online_column(x, y, leftW, h, "", focus == COL_ROOMS);
+            // the globe of the players online (as the hub's, 12-25), rising from the column's foot behind its cards
+            UiClip(x + 1, y + 1, leftW - 2, h - 2);
+            globe_draw(x + leftW * 0.5f, y + h + 40, leftW * 0.42f, users, -0.62f);
+            UiClip(0, 0, 0, 0);
             online_tabs(x + 16, y + 26, n, ng, sel >= n && ng ? 1 : 0);
             if (sel < n)
             {
@@ -17924,7 +18839,7 @@ static int online_play_run(IDirect3DDevice9 *dev)
                     t[sizeof(t) - 1] = 0;
                     UiText(UI_BOLD, 13, px + pw - 14, y + 184, UI_COL_TEXT2, t, UI_RIGHT);
                 }
-                online_game_line(px + 16, y + 208, pw - 32, 15, NULL, u->status, UI_COL_TEXT);
+                online_game_line(px + 16, y + 208, pw - 32, 15, NULL, u->status, UI_COL_TEXT, u->plat);   // (an Xbox 360 game: its mark)
             }
             else UiText(UI_REGULAR, 15, px, y + 196, UI_COL_TEXT3, Tr(u->inRoom ? T_ONLINE_ST_ROOM : T_ONLINE_ST_LOBBY), UI_LEFT);
             if (ps == pvStats.end() || ps->second.minutes < 0)
@@ -18000,7 +18915,7 @@ static int online_play_run(IDirect3DDevice9 *dev)
                 UiText(UI_REGULAR, 13, px + pw * 0.5f, ty + 8, UI_COL_TEXT3, Tr(T_ONLINE_NO_OLDER), UI_CENTER);
                 ty += 24;
             }
-            online_chat_view(px, ty, bottom, pw - (back ? 8 : 0), flow, (int)flow.size() - back);
+            online_chat_rows(px, ty, bottom, pw - (back ? 8 : 0), flow, (int)flow.size() - back);   // (one line a message: 12-24)
             if (flow.empty() && pin < 0) UiText(UI_REGULAR, 17, chatX + 22, y + 72, UI_COL_TEXT3, Tr(T_ONLINE_CHAT_EMPTY), UI_LEFT);
             if (back && flow.size() > 1)
             {
@@ -18021,22 +18936,7 @@ static int online_play_run(IDirect3DDevice9 *dev)
         }
         else if (quick)
         {
-            // The quick messages over the bar to write in: rows of four, each its animated emoji and its words.
-            const float qh = 40.0f + ((QUICK_N + 3) / 4) * 40, qx = chatX + 14, qw = chatW - 28, qy = y + h - 14 - qh, cw = (qw - 24 - 18) / 4;
-            int j;
-            UiRoundRect(qx, qy, qw, qh, 14, D3DCOLOR_ARGB(250, 36, 38, 58), D3DCOLOR_ARGB(250, 36, 38, 58));
-            UiRoundRing(qx, qy, qw, qh, 14, 2.0f, D3DCOLOR_ARGB(170, 140, 120, 255));
-            UiText(UI_BOLD, 13, qx + 14, qy + 18, UI_COL_TEXT2, Tr(T_ONLINE_QUICK_MSGS), UI_LEFT);
-            for (j = 0; j < QUICK_N; j++)
-            {
-                const float bx = qx + 12 + (j & 3) * (cw + 6), by = qy + 34 + (j >> 2) * 40;
-                char fit[64];
-                if (j == qsel) UiRoundRect(bx, by, cw, 34, 17, D3DCOLOR_ARGB(235, 124, 92, 230), D3DCOLOR_ARGB(235, 124, 92, 230));
-                else UiRoundRect(bx, by, cw, 34, 17, D3DCOLOR_ARGB(18, 255, 255, 255), D3DCOLOR_ARGB(18, 255, 255, 255));
-                EmojiDraw(quickEmoji[j], bx + 5, by + 4, 26, D3DCOLOR_ARGB(255, 255, 255, 255));
-                UiTextFit(j == qsel ? UI_BOLD : UI_REGULAR, 12, cw - 38, Tr(T_QC_1 + quickText[j]), fit, sizeof(fit));
-                UiText(j == qsel ? UI_BOLD : UI_REGULAR, 12, bx + 34, by + 17, UI_COL_TEXT, fit, UI_LEFT);
-            }
+            // (the quick messages: drawn last, over the chat and the players' column - below, before the footer)
         }
         else if (back)
         {
@@ -18068,6 +18968,12 @@ static int online_play_run(IDirect3DDevice9 *dev)
             float rowY[16];
             for (k = 0; k < nu; k++)
                 if (users[k].status[0]) playing++;
+            {
+                // As many rows as fit under its headers (both groups' when both are there)
+                const int heads = (playing > 0) + (playing < nu);
+                userRows = (int)((h - 56 - 10 - heads * 20) / userH);
+                userRows = userRows < 1 ? 1 : userRows > 16 ? 16 : userRows;
+            }
             {
                 // Each row's middle: a header ("PLAYING · 5", "IN THE LOBBY · 4") before the first of each group.
                 float yy = y + 56;
@@ -18108,11 +19014,16 @@ static int online_play_run(IDirect3DDevice9 *dev)
                     online_ping_bars(right, cy - 7, 12, ms);
                 }
                 right -= 8;
-                UiTextFit(s1 || me ? UI_BOLD : UI_REGULAR, 16, right - (usersX + 22 + fw), u->name, fit, sizeof(fit));
-                online_avatar(ax, cy, 14, u->avatar, u->name);   // its avatar, as in the chat; the name in its chat colour
-                UiText(s1 || me ? UI_BOLD : UI_REGULAR, 16, usersX + 22 + fw, cy - 7, me ? UI_COL_ACCENT_HI : UI_COL_TEXT, fit, UI_LEFT);
-                if (u->avatar >= ONLINE_AVATAR_CUSTOM && usersX + 30 + fw + UiTextWidth(s1 || me ? UI_BOLD : UI_REGULAR, 16, fit) + 70 < right)
-                    premium_tag(usersX + 30 + fw + UiTextWidth(s1 || me ? UI_BOLD : UI_REGULAR, 16, fit), cy - 7, 10);
+                {
+                    // the name: a premium avatar's gold and LAIKA's team blue, each with its light (bold); else as in the chat
+                    const int staff = online_staff(u->name), prem = !staff && u->avatar >= ONLINE_AVATAR_CUSTOM;
+                    const int font = s1 || me || staff || prem ? UI_BOLD : UI_REGULAR;
+                    UiTextFit(font, 16, right - (usersX + 22 + fw), u->name, fit, sizeof(fit));
+                    online_avatar(ax, cy, 14, u->avatar, u->name);   // its avatar, as in the chat
+                    if (staff) glow_name(font, 16, usersX + 22 + fw, cy - 7, D3DCOLOR_ARGB(255, 110, 180, 255), D3DCOLOR_ARGB(255, 60, 140, 255), fit);
+                    else if (prem) glow_name(font, 16, usersX + 22 + fw, cy - 7, D3DCOLOR_ARGB(255, 255, 214, 80), D3DCOLOR_ARGB(255, 255, 190, 40), fit);
+                    else UiText(font, 16, usersX + 22 + fw, cy - 7, me ? UI_COL_ACCENT_HI : UI_COL_TEXT, fit, UI_LEFT);
+                }
                 UiCircle(usersX + 50, cy + 10, 3, where);
                 if (u->status[0] && u->playSecs > 0)
                 {
@@ -18123,7 +19034,7 @@ static int online_play_run(IDirect3DDevice9 *dev)
                     right2 -= UiText(UI_BOLD, 12, right2, cy + 10, UI_COL_TEXT2, mins, UI_RIGHT) + 14;
                 }
                 // What they do: the game they play by its name, else in the lobby or in a room.
-                if (u->status[0]) online_game_line(usersX + 58, cy + 10, right2 - usersX - 58, 13, Tr(T_ONLINE_PLAYING), u->status, UiAlpha(ONLINE_GREEN, 0.9f));
+                if (u->status[0]) online_game_line(usersX + 58, cy + 10, right2 - usersX - 58, 13, Tr(T_ONLINE_PLAYING), u->status, UiAlpha(ONLINE_GREEN, 0.9f), u->plat);
                 else
                 {
                     _snprintf(doing, sizeof(doing), "%s", Tr(u->inRoom ? T_ONLINE_ST_ROOM : T_ONLINE_ST_LOBBY));
@@ -18215,6 +19126,27 @@ static int online_play_run(IDirect3DDevice9 *dev)
             }
         }
         if (noteAt && GetTickCount() - noteAt < 9000) UiToast(note, (float)(GetTickCount() - noteAt), 9000.0f);
+        if (quick && focus == COL_CHAT)
+        {
+            // The quick messages (proto_mensajes_rapidos A, 12-24): over the chat and the players' column together, three a
+            // row so their words fit (two in the chat alone cut them), each its animated emoji; the one picked blue, framed.
+            const float qx = chatX + 6, qw = x + w - 6 - qx, qh = 46.0f + ((QUICK_N + 2) / 3) * 42, qy = y + h - 58 - qh, cw = (qw - 28 - 16) / 3;
+            int j;
+            UiRoundRect(qx, qy, qw, qh, 0, D3DCOLOR_ARGB(255, 40, 44, 60), D3DCOLOR_ARGB(255, 30, 33, 46));
+            UiRoundRing(qx - 3, qy - 3, qw + 6, qh + 6, 0, 3.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+            UiText(UI_BOLD, 12, qx + 16, qy + 20, D3DCOLOR_ARGB(255, 196, 202, 214), Tr(T_ONLINE_QUICK_MSGS), UI_LEFT);
+            for (j = 0; j < QUICK_N; j++)
+            {
+                const float bx = qx + 14 + (j % 3) * (cw + 8), by = qy + 38 + (j / 3) * 42;
+                char fit[96];
+                const int on = j == qsel;
+                UiRoundRect(bx, by, cw, 36, 18, on ? D3DCOLOR_ARGB(255, 60, 100, 170) : D3DCOLOR_ARGB(255, 46, 52, 68), on ? D3DCOLOR_ARGB(255, 60, 100, 170) : D3DCOLOR_ARGB(255, 46, 52, 68));
+                UiRoundRing(bx, by, cw, 36, 18, on ? 2.0f : 1.0f, on ? D3DCOLOR_ARGB(255, 255, 255, 255) : D3DCOLOR_ARGB(255, 80, 86, 100));
+                EmojiDraw(quickEmoji[j], bx + 6, by + 5, 26, D3DCOLOR_ARGB(255, 255, 255, 255));
+                UiTextFit(on ? UI_BOLD : UI_REGULAR, 12, cw - 46, Tr(T_QC_1 + quickText[j]), fit, sizeof(fit));
+                UiText(on ? UI_BOLD : UI_REGULAR, 12, bx + 38, by + 18, UI_COL_TEXT, fit, UI_LEFT);
+            }
+        }
         UiScreenFooterSmall(Tr(focus == COL_CHAT ? (typing ? T_FOOT_ONLINE_PLAY_CHAT : quick ? T_FOOT_ONLINE_QUICK : T_FOOT_ONLINE_CHAT_BROWSE) :
                                focus == COL_PLAYERS ? T_FOOT_ONLINE_PLAYERS : T_FOOT_ONLINE_ROOMS));
         online_end();
@@ -18267,7 +19199,8 @@ static int conv_start(const char *with, int since, const char *send)
     s_conv.send[sizeof(s_conv.send) - 1] = 0;
     s_conv.since = since;
     s_conv.done = 0;
-    s_conv.thread = CreateThread(NULL, 256 * 1024, conv_thread, NULL, 0, NULL);
+    s_conv.thread = CreateThread(NULL, 256 * 1024, conv_thread, NULL, CREATE_SUSPENDED, NULL);
+    if (s_conv.thread) { XSetThreadProcessor(s_conv.thread, 3); ResumeThread(s_conv.thread); }   // (as the online thread's)
     return s_conv.thread != NULL;
 }
 
@@ -18313,8 +19246,10 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
     for (;;)
     {
         // In the hub's panel under its tabs: who on top, the messages, the quick phrases, the bar to write in.
-        const float w = OH_W, h = OH_H, x = OH_X, y = OH_Y, lx = x + 22, lw = w - 44, cx = x + w * 0.5f;
-        const float headY = y + 118, qy = y + h - 100, msgTop = y + 156, msgBottom = qy - 12, barY = y + h - 58;
+        const float w = OH_W, h = OH_H, x = OH_X, y = OH_Y, lx = x + 24, lw = w - 48, cx = x + w * 0.5f;
+        // (12-24, proto_conversacion: its own tile from y 104 to the footer - a head strip, the messages, the phrases and
+        // the bar to write in all inside it)
+        const float cardY = 40, cardB = y + h - 14, headY = cardY + 36, qy = cardB - 96, msgTop = cardY + 86, msgBottom = qy - 18, barY = cardB - 56;
         WORD down = UiInputPoll(&in);
         XINPUT_STATE st;
         const BYTE rt = XInputGetState(0, &st) == ERROR_SUCCESS ? st.Gamepad.bRightTrigger : 0;
@@ -18327,7 +19262,8 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
             kbd_input(&kb, down & ~(WORD)XINPUT_GAMEPAD_START);
             if (lt > 128 && ltWas <= 128) kbd_toggle_emoji(&kb);   // the letters or the emojis
             ltWas = lt;
-            if (rt > 128 && rtWas <= 128 && text[0]) sendText = text;
+            if (((rt > 128 && rtWas <= 128) || kb.enter) && text[0]) sendText = text;   // (or Enter on the Chatpad)
+            kb.enter = 0;
         }
         else
         {
@@ -18338,8 +19274,23 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
                 xb_audio_ui_sound(XB_SFX_MOVE);
             }
             // A writes (the keyboard), RT sends the quick phrase picked (left / right), or what was written.
-            if (down & XINPUT_GAMEPAD_A) { typing = 1; xb_audio_ui_sound(XB_SFX_SELECT); UiInputInit(&in); continue; }
+            if ((down & XINPUT_GAMEPAD_A) || UiChatpadPending()) { typing = 1; xb_audio_ui_sound(XB_SFX_SELECT); UiInputInit(&in); continue; }   // (or the Chatpad)
             if (rt > 128 && rtWas <= 128) sendText = text[0] ? text : quick_phrase(phrase);
+            if (room < 0 && (down & XINPUT_GAMEPAD_Y))
+            {
+                // No room of theirs: a room of one's own made, then it invited (an invitation only goes from a room).
+                std::string file;
+                xb_audio_ui_sound(XB_SFX_SELECT);
+                conv_join();
+                if (online_create(dev, &file))
+                {
+                    int live = 0;
+                    if (!OnlineInvite(with, OnlineRoomLobby()->code, &live)) H64_WARN("[online] invite %s after creating: %s", with, OnlineError());
+                    if (online_lobby(dev, file)) return 1;
+                }
+                UiInputInit(&in);
+                continue;
+            }
             if (room >= 0 && (down & XINPUT_GAMEPAD_Y))
             {
                 // Into the friend's room (its password asked when it has one).
@@ -18400,19 +19351,24 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
         }
         dev->Clear(0, NULL, D3DCLEAR_TARGET, UI_COL_BG_BOTTOM, 1.0f, 0);
         online_begin(dev, "online_hub");   // (the hub's tabs: one screen, no entrance between them)
-        hub_chrome(OH_SOCIAL, 0);
+        hub_chrome(-2, 0);   // (no "Social" over it: the conversation all the height, user 12-24)
+        // (Social has no panel since 12-24: the conversation on a slate tile of its own, its fine border - over the
+        // backdrop's lights its messages were hard to read)
+        UiRoundRect(OH_X + 8, cardY, OH_W - 16, cardB - cardY, 0, D3DCOLOR_ARGB(255, 34, 38, 52), D3DCOLOR_ARGB(255, 22, 25, 34));
+        UiRoundRect(OH_X + 9, cardY + 1, OH_W - 18, 70, 0, D3DCOLOR_ARGB(255, 44, 50, 68), D3DCOLOR_ARGB(255, 36, 41, 56));   // (its head)
+        UiRect(OH_X + 9, cardY + 71, OH_W - 18, 1, D3DCOLOR_ARGB(255, 56, 60, 76));
+        UiRoundRing(OH_X + 8, cardY, OH_W - 16, cardB - cardY, 0, 1.0f, D3DCOLOR_ARGB(255, 110, 118, 140));
         {
             // Who: back to the inbox (B), the avatar (online), the name and flag, where it is; Y its room when it has one.
             const D3DCOLOR state = !who.online ? D3DCOLOR_ARGB(255, 90, 92, 105) : who.status[0] ? ONLINE_GREEN : SOCIAL_BLUE;
             char t[120];
             float nw, bx;
-            UiCircle(lx + 10, headY, 9, D3DCOLOR_ARGB(255, 220, 70, 70));
-            UiText(UI_BOLD, 10, lx + 10, headY, 0xFFFFFFFF, "B", UI_CENTER);
-            bx = lx + 26 + UiText(UI_BOLD, 13, lx + 26, headY, UI_COL_TEXT2, Tr(T_SOC_INBOX), UI_LEFT) + 24;
-            online_avatar(bx + 22, headY, 22, who.avatar, with);
-            UiCircle(bx + 38, headY + 16, 7, UI_COL_BG_BOTTOM);
-            UiCircle(bx + 38, headY + 16, 5, state);
-            nw = UiText(UI_BOLD, 18, bx + 56, headY - 10, UI_COL_TEXT, with, UI_LEFT);
+            bx = lx + social_button(lx - 8, headY, "B", Tr(T_SOC_INBOX), 0) + 8;
+            online_avatar(bx + 24, headY, 24, who.avatar, with);
+            UiCircle(bx + 41, headY + 17, 7, UI_COL_BG_BOTTOM);
+            UiCircle(bx + 41, headY + 17, 5, state);
+            bx += 4;
+            nw = UiText(UI_BOLD, 16, bx + 56, headY - 10, UI_COL_TEXT, with, UI_LEFT);
             online_flag(bx + 56, headY + 12, 12, online_country_index(who.country));
             if (who.online && who.status[0])
             {
@@ -18429,8 +19385,10 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
             t[sizeof(t) - 1] = 0;
             UiText(UI_REGULAR, 13, bx + 78, headY + 12, who.online ? state : UI_COL_TEXT3, t, UI_LEFT);
             (void)nw;
-            if (room >= 0) social_button(lx + lw - UiTextWidth(UI_BOLD, 13, Tr(T_ONLINE_JOIN_ROOM)) - 46, headY, "Y", Tr(T_ONLINE_JOIN_ROOM), 0);
-            UiRect(lx, y + 144, lw, 1, UI_COL_LINE);
+            {
+                const char *yl = Tr(room >= 0 ? T_ONLINE_JOIN_ROOM : T_OHUB_CREATE_INVITE);
+                social_button(lx + lw - UiTextWidth(UI_BOLD, 13, yl) - 38, headY, "Y", yl, 0);
+            }
         }
         if (lines.empty()) UiText(UI_REGULAR, 18, cx, msgTop + 120, UI_COL_TEXT3, Tr(T_ONLINE_DM_EMPTY), UI_CENTER);
         {
@@ -18443,15 +19401,16 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
                 const int lastOfRun = k == (int)lines.size() - 1 || lines[k + 1].mine != m->mine || lines[k + 1].daysAgo != m->daysAgo;
                 const int dayChange = m->daysAgo >= 0 && (k == 0 || lines[k - 1].daysAgo != m->daysAgo);
                 float widest = 0;
-                const int nl = RichText(UI_REGULAR, 17, 0, 0, lw * 0.6f, 3, 0, m->text.c_str(), 0, &widest);
-                const float bh = 12 + nl * 16 * 1.35f, tw = widest + 30;
-                const float hgt = bh + (lastOfRun ? 10 : 5), bx = m->mine ? lx + lw - tw - 8 : lx + 8;
+                const int nl = RichText(UI_REGULAR, 15, 0, 0, lw * 0.6f, 3, 0, m->text.c_str(), 0, &widest);   // (smaller: 12-24)
+                const float bh = 10 + nl * 14 * 1.35f, tw = widest + 26;
+                const float hgt = bh + (lastOfRun ? 10 : 5), bx = m->mine ? lx + lw - tw - 8 : lx + 44;   // (theirs right of their avatar)
                 float by;
                 if (yb - hgt < msgTop) break;
                 by = yb - hgt;
-                UiRoundRect(bx, by, tw, bh, 14, m->mine ? UiAlpha(SOCIAL_BLUE, 0.82f) : D3DCOLOR_ARGB(24, 255, 255, 255),
-                            m->mine ? UiAlpha(SOCIAL_BLUE, 0.82f) : D3DCOLOR_ARGB(24, 255, 255, 255));
-                RichText(UI_REGULAR, 16, bx + 15, by + 6 + 16 * 1.35f * 0.5f, lw * 0.6f, 3, UI_COL_TEXT, m->text.c_str(), 1, NULL);
+                UiRoundRect(bx, by, tw, bh, 14, m->mine ? D3DCOLOR_ARGB(255, 58, 130, 220) : D3DCOLOR_ARGB(255, 52, 58, 76),
+                            m->mine ? D3DCOLOR_ARGB(255, 58, 130, 220) : D3DCOLOR_ARGB(255, 52, 58, 76));
+                if (!m->mine && lastOfRun) online_avatar(lx + 18, by + bh * 0.5f, 15, who.avatar, with);
+                RichText(UI_REGULAR, 14, bx + 13, by + 5 + 14 * 1.35f * 0.5f, lw * 0.6f, 3, UI_COL_TEXT, m->text.c_str(), 1, NULL);
                 if (lastOfRun)
                 {
                     // Its time beside it; one's own last: sent, delivered or seen (light blue).
@@ -18487,7 +19446,7 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
                     else if (m->daysAgo == 1) strcpy(t, Tr(T_DM_YESTERDAY));
                     else { _snprintf(t, sizeof(t) - 1, Tr(T_DM_DAYS_AGO), m->daysAgo); t[sizeof(t) - 1] = 0; }
                     sw = UiTextWidth(UI_BOLD, 11, t) + 20;
-                    UiRoundRect(cx - sw * 0.5f, yb - 22, sw, 18, 9, D3DCOLOR_ARGB(16, 255, 255, 255), D3DCOLOR_ARGB(16, 255, 255, 255));
+                    UiRoundRect(cx - sw * 0.5f, yb - 22, sw, 18, 9, D3DCOLOR_ARGB(255, 44, 48, 62), D3DCOLOR_ARGB(255, 44, 48, 62));
                     UiText(UI_BOLD, 11, cx, yb - 13, UI_COL_TEXT3, t, UI_CENTER);
                     yb -= 26;
                 }
@@ -18498,22 +19457,23 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
             float px = lx, sum = 0, upto = 0;
             for (k = 0; k < QUICK_PHRASES; k++)
             {
-                const float pw = UiTextWidth(k == phrase ? UI_BOLD : UI_REGULAR, 15, quick_phrase(k)) + 40;
+                const float pw = UiTextWidth(k == phrase ? UI_BOLD : UI_REGULAR, 12, quick_phrase(k)) + 32;
                 sum += pw;
                 if (k == phrase) upto = sum;
             }
             if (sum > lw - 24 && upto > lw - 24) px -= upto - (lw - 24);
-            UiRect(lx, qy - 8, lw, 1, UI_COL_LINE);
-            UiText(UI_BOLD, 10, lx, qy + 14, UI_COL_TEXT3, "RT", UI_LEFT);
+            UiRect(lx, qy - 10, lw, 1, D3DCOLOR_ARGB(255, 56, 60, 76));
+            UiRoundRect(lx, qy + 5, 20, 18, 9, D3DCOLOR_ARGB(255, 70, 74, 84), D3DCOLOR_ARGB(255, 70, 74, 84));
+            UiText(UI_BOLD, 9, lx + 10, qy + 14, UI_COL_TEXT, "RT", UI_CENTER);
             px += 24;
             for (k = 0; k < QUICK_PHRASES; k++)
             {
                 const int on = !typing && k == phrase;
-                const float pw = UiTextWidth(on ? UI_BOLD : UI_REGULAR, 13, quick_phrase(k)) + 28;
+                const float pw = UiTextWidth(on ? UI_BOLD : UI_REGULAR, 12, quick_phrase(k)) + 24;
                 if (px < lx + 23 || px + pw > lx + lw + 1) { px += pw + 8; continue; }   // (slid out of the room)
-                UiRoundRect(px, qy, pw, 28, 14, on ? UiAlpha(SOCIAL_BLUE, 0.3f) : D3DCOLOR_ARGB(16, 255, 255, 255), on ? UiAlpha(SOCIAL_BLUE, 0.3f) : D3DCOLOR_ARGB(16, 255, 255, 255));
-                UiRoundRing(px, qy, pw, 28, 14, 1.0f, on ? UiAlpha(SOCIAL_BLUE, 0.8f) : D3DCOLOR_ARGB(36, 255, 255, 255));
-                UiText(on ? UI_BOLD : UI_REGULAR, 13, px + pw * 0.5f, qy + 14, on ? UI_COL_TEXT : UI_COL_TEXT2, quick_phrase(k), UI_CENTER);
+                UiRoundRect(px, qy, pw, 28, 14, on ? D3DCOLOR_ARGB(255, 60, 100, 170) : D3DCOLOR_ARGB(255, 46, 52, 68), on ? D3DCOLOR_ARGB(255, 60, 100, 170) : D3DCOLOR_ARGB(255, 46, 52, 68));
+                UiRoundRing(px, qy, pw, 28, 14, on ? 2.0f : 1.0f, on ? D3DCOLOR_ARGB(255, 255, 255, 255) : D3DCOLOR_ARGB(255, 80, 86, 100));
+                UiText(on ? UI_BOLD : UI_REGULAR, 12, px + pw * 0.5f, qy + 14, on ? UI_COL_TEXT : UI_COL_TEXT2, quick_phrase(k), UI_CENTER);
                 px += pw + 8;
             }
         }
@@ -18534,10 +19494,10 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
             _snprintf(hint, sizeof(hint) - 1, Tr(T_DM_WRITE_TO), with);
             hint[sizeof(hint) - 1] = 0;
             const float aw = UiTextWidth(UI_BOLD, 12, Tr(T_DM_WRITE));
-            UiRoundRect(lx, barY, lw, 38, 19, D3DCOLOR_ARGB(18, 255, 255, 255), D3DCOLOR_ARGB(18, 255, 255, 255));
-            UiRoundRing(lx, barY, lw, 38, 19, 1.0f, D3DCOLOR_ARGB(40, 255, 255, 255));
-            if (text[0]) RichText(UI_REGULAR, 15, lx + 20, barY + 19, lw - aw - 70, 1, UI_COL_TEXT2, text, 1, NULL);
-            else UiText(UI_REGULAR, 15, lx + 20, barY + 19, UI_COL_TEXT3, hint, UI_LEFT);
+            UiRoundRect(lx, barY, lw, 38, 19, D3DCOLOR_ARGB(255, 18, 20, 28), D3DCOLOR_ARGB(255, 18, 20, 28));
+            UiRoundRing(lx, barY, lw, 38, 19, 1.0f, D3DCOLOR_ARGB(255, 80, 86, 100));
+            if (text[0]) RichText(UI_REGULAR, 14, lx + 20, barY + 19, lw - aw - 70, 1, UI_COL_TEXT2, text, 1, NULL);
+            else UiText(UI_REGULAR, 14, lx + 20, barY + 19, UI_COL_TEXT3, hint, UI_LEFT);
             UiText(UI_BOLD, 12, lx + lw - 18, barY + 19, UI_COL_TEXT2, Tr(T_DM_WRITE), UI_RIGHT);
             UiCircle(lx + lw - 30 - aw, barY + 19, 9, D3DCOLOR_ARGB(255, 76, 175, 80));
             UiText(UI_BOLD, 10, lx + lw - 30 - aw, barY + 19, 0xFFFFFFFF, "A", UI_CENTER);
@@ -18546,9 +19506,7 @@ static int online_conversation(IDirect3DDevice9 *dev, const char *with, int avat
         else
         {
             char foot[200];
-            if (room >= 0)
-                _snprintf(foot, sizeof(foot) - 1, "A:%s|RT:%s|Y:%s|B:%s", Tr(T_DM_WRITE), Tr(T_DM_QUICK), Tr(T_ONLINE_JOIN), Tr(T_SOC_INBOX));
-            else _snprintf(foot, sizeof(foot) - 1, "A:%s|RT:%s|B:%s", Tr(T_DM_WRITE), Tr(T_DM_QUICK), Tr(T_SOC_INBOX));
+            _snprintf(foot, sizeof(foot) - 1, "A:%s|RT:%s|Y:%s|B:%s", Tr(T_DM_WRITE), Tr(T_DM_QUICK), Tr(room >= 0 ? T_ONLINE_JOIN : T_OHUB_CREATE_INVITE), Tr(T_SOC_INBOX));
             foot[sizeof(foot) - 1] = 0;
             UiScreenFooterSmall(foot);
         }
@@ -18697,15 +19655,16 @@ static const char *const s_telegramQr[29] = {
 #define TUN_FOCAL 560.0f     // pixels for a radius 1 at depth 1
 #define TUN_STYLES 8
 #define TUN_NODES 150
-#define INTRO_STILL 0.7f     // the stars still ...
-#define INTRO_FAST 1.4f      // ... speeding into streaks until here, the tunnel coming in
-#define INTRO_LANDS 2.2f     // the tunnel at full speed (the sound's thump: a pulse of blue)
-#define INTRO_EXIT 3.0f      // its end coming ...
-#define INTRO_LIGHT 1.0f     // ... until its light fills the screen (the sound's swell and chord)
-#define INTRO_LOGO 1.0f      // then the logo among the stars, before online play's first screen
+// (12-25 shorter: 5 s to 3.6 s, the sound's times with them in xb_audio.cpp)
+#define INTRO_STILL 0.35f    // the stars still ...
+#define INTRO_FAST 0.9f      // ... speeding into streaks until here, the tunnel coming in
+#define INTRO_LANDS 1.5f     // the tunnel at full speed (the sound's thump: a pulse of blue)
+#define INTRO_EXIT 2.1f      // its end coming ...
+#define INTRO_LIGHT 0.75f    // ... until its light fills the screen (the sound's swell and chord)
+#define INTRO_LOGO 0.7f      // then the logo among the stars, before online play's first screen
 #define INTRO_LOGO_H 150.0f
-#define OUTRO_TOTAL 1.6f
-#define OUTRO_OUT 1.15f      // out of the tunnel: its end's light fills the screen (the sound's swell)
+#define OUTRO_TOTAL 1.2f
+#define OUTRO_OUT 0.85f      // out of the tunnel: its end's light fills the screen (the sound's swell)
 #define ARRIVE_TOTAL 0.6f    // online play's first screen coming out of the dark
 
 // The colour the tunnel opens into going out (the menus' dark blue), and the dark online play comes out of.
@@ -18748,8 +19707,8 @@ static void tun_centre(float z, float t, float *x, float *y)
 static void tun_point(float a, float z, float t, float rad, float sq, float *x, float *y)
 {
     tun_centre(z, t, x, y);
-    *x += cosf(a) * TUN_FOCAL * rad / z;
-    *y += sinf(a) * TUN_FOCAL * rad * sq / z;
+    *x += cosf(a) * TUN_FOCAL * rad * 0.85f / z;        // (12-25: a little oval, thinner - 1.25 x 0.7 was too wide)
+    *y += sinf(a) * TUN_FOCAL * rad * sq * 0.86f / z;
 }
 
 // The light at depth z: faded in from the far end, out very near (where its picture would be huge).
@@ -18988,7 +19947,7 @@ static void tun_style_draw(Tunnel *tn, float t, float dist, float a, float zx)
 static int s_tunRumbleSent = -1;
 static void tun_rumble(int strength, float level)
 {
-    int pct = (int)(strength * (level < 0 ? 0 : level > 1 ? 1 : level) + 0.5f);
+    int pct = (int)(strength * 0.5f * (level < 0 ? 0 : level > 1 ? 1 : level) + 0.5f);   // (half as strong since 12-25)
     if (pct == s_tunRumbleSent) return;
     rumble_motors(pct);
     s_tunRumbleSent = pct;
@@ -19005,11 +19964,123 @@ static struct
     int drawing;    // online_begin drew it this frame (online_end goes on)
 } s_arrive;
 
+// The bridge (12-24): LAIKA Online's way in and out joined to the menus, short - one of three at random each time, the
+// way out the way in's backwards. Nothing grabbed is ever drawn bigger (it showed its pixels) and the hub only fades in
+// its first frames (its heaviest: moving it then stuttered): 0 blades (bands in the N64 colours sweep over the menu and
+// off the hub; 0.7 s), 1 a circle (out of LAIKA Online's tile a circle of its blue fills the screen, the hub coming out
+// of it; 0.75 s), 2 a crossfade (the menu drifting left as the hub drifts in from the right through it; 0.45 s). `menu`: the screen left (the menu going in, the hub going out), grabbed from the GPU as it was last drawn.
+static struct
+{
+    int on, style;
+    IDirect3DDevice9 *dev;
+    IDirect3DTexture9 *menu;
+    int mw, mh;
+    float from[4];   // the tile it went in by (the Xbox 360 home's LAIKA Online), else a box in the middle
+    int haveFrom;
+} s_bridge;
+static const float s_bridgeLobby[4] = { 338, 190, 604, 416 };   // the hub's big tile (the lobby's)
+static const float s_bridgeArrive[3] = { 0.35f, 0.35f, 0.45f };   // (12-24 second round: blades, a circle, a crossfade)
+
+// The way in down the tunnel over online play's first screen (proto_tunel_A_animado A2, 12-25): the hub runs from the
+// start under it, hidden, then from TIN_GROW it grows out of the tunnel's far end until it fills the screen as the
+// tunnel's light comes; the logo over it, then it alone. The tunnel over the menus' own background (UiBackdrop), a
+// little see-through. Its sound and timing the tunnel's of before (5 s); A, B or START go to its end; the hub's
+// buttons held meanwhile (UiInputHold).
+#define TIN_GROW 1.8f
+#define TIN_FULL 4.0f
+#define TIN_TOTAL 5.0f
+static struct
+{
+    int on;
+    float last, dist, speed, dt, k;   // speed, dt, k: this frame's (arrive_under's, for arrive_over)
+    int prevPad;
+    Tunnel *tn;
+} s_tin;
+
+static float arrive_total(void) { return s_tin.on ? TIN_TOTAL : s_bridge.on ? s_bridgeArrive[s_bridge.style] : ARRIVE_TOTAL; }
+
+static void bridge_free(void)
+{
+    if (s_bridge.menu) UiImageRelease(s_bridge.dev, s_bridge.menu);
+    s_bridge.menu = NULL;
+    s_bridge.on = 0;
+}
+
+// The tunnel's rings: rounded frames of the screen's shape rushing at the viewer (t moves them on), `alpha` 0-1;
+// `n64`: in the N64's colours, else blue and violet.
+static void bridge_rings(float t, float alpha, int n64)
+{
+    static const D3DCOLOR n64c[4] = { D3DCOLOR_ARGB(255, 230, 40, 40), D3DCOLOR_ARGB(255, 40, 120, 230), D3DCOLOR_ARGB(255, 40, 180, 70), D3DCOLOR_ARGB(255, 250, 200, 30) };
+    static const D3DCOLOR blue[2] = { D3DCOLOR_ARGB(255, 90, 170, 255), D3DCOLOR_ARGB(255, 170, 120, 255) };
+    int k;
+    if (alpha <= 0.01f) return;
+    for (k = 0; k < 9; k++)
+    {
+        float z = (k - t * 3.0f) / 9.0f, s, a;
+        z -= floorf(z);   // 0 near .. 1 far
+        s = 260.0f / (0.12f + z * 2.2f);
+        if (s > 1400) continue;
+        a = alpha * powf(1.0f - z, 0.6f);
+        UiRoundRing(640 - s * 1.6f, 360 - s * 0.9f, s * 3.2f, s * 1.8f, s * 0.12f, 2.0f + 4.0f * (1.0f - z),
+                    UiAlpha(n64 ? n64c[k & 3] : blue[k & 1], a));
+    }
+}
+
+// The blades: five bands, each a little after the one before; `cover` 0 none .. 1 the screen covered, coming from the
+// right (`fromRight`) or going off to the left.
+static void bridge_blades(float cover, int fromRight)
+{
+    static const D3DCOLOR col[5] = { D3DCOLOR_ARGB(255, 230, 40, 40), D3DCOLOR_ARGB(255, 250, 200, 30), D3DCOLOR_ARGB(255, 40, 180, 70),
+                                     D3DCOLOR_ARGB(255, 40, 120, 230), D3DCOLOR_ARGB(255, 24, 32, 58) };
+    int k;
+    for (k = 0; k < 5; k++)
+    {
+        float e = (cover * 1.25f - k * 0.0625f) / 1.0f;
+        e = wiz_ease(e < 0 ? 0 : e > 1 ? 1 : e);
+        if (e <= 0) continue;
+        if (fromRight) UiRect(UI_WIDTH * (1.0f - e), 0, UI_WIDTH * e + 2, UI_HEIGHT, col[k]);
+        else UiRect(0, 0, UI_WIDTH * e, UI_HEIGHT, col[k]);
+    }
+}
+
+// The circle of LAIKA Online's blue out of the tile at `from` (its middle), `r` its radius; its rim white.
+static void bridge_circle(float r, float alpha)
+{
+    const float cx = s_bridge.from[0] + s_bridge.from[2] * 0.5f, cy = s_bridge.from[1] + s_bridge.from[3] * 0.5f;
+    if (alpha <= 0.01f) return;
+    UiCircle(cx, cy, r, D3DCOLOR_ARGB((int)(255 * alpha), 36, 72, 140));
+    if (alpha > 0.99f) UiRoundRing(cx - r, cy - r, r * 2, r * 2, r, 4.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+
+// Light streaks from the middle outwards, `len` how far they stretch, `alpha` 0-1.
+static void bridge_streaks(float len, float alpha, float t)
+{
+    int k;
+    if (alpha <= 0.01f || len <= 0) return;
+    for (k = 0; k < 120; k++)
+    {
+        const float ang = k * 2.39996f, r0 = 60 + fmodf(k * 97.0f + t * 900.0f, 460.0f), r1 = r0 + len * (60 + (k * 53 % 200));
+        const int v = 150 + (k * 37 % 100);
+        UiLine(640 + cosf(ang) * r0, 360 + sinf(ang) * r0 * 0.6f, 640 + cosf(ang) * r1, 360 + sinf(ang) * r1 * 0.6f, 2.0f,
+               D3DCOLOR_ARGB((int)(255 * alpha), v, v, 255));
+    }
+}
+
+// The screen grabbed, whole or a part of it (u0..v1 of it) into x, y, w, h.
+static void bridge_menu(float x, float y, float w, float h, float u0, float v0, float u1, float v1, float a)
+{
+    const int was = UiZoomPush(0);
+    if (s_bridge.menu) UiImagePart(s_bridge.menu, x, y, w, h, u0, v0, u1, v1, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a));
+    UiZoomPush(was);
+}
+
 static void arrive_end(void)
 {
     if (!s_arrive.on) return;
     s_arrive.on = 0;
     s_arrive.drawing = 0;
+    if (s_bridge.on) bridge_free();
+    if (s_tin.on) { s_tin.on = 0; UiInputHold(0); }
     tun_rumble(s_arrive.rumble, 0);
     s_tunRumbleSent = -1;
     UiSetOuter(1.0f, 0, 0, 1.0f);
@@ -19022,7 +20093,7 @@ static void arrive_frame_end(void)
 {
     UiSetOuter(1.0f, 0, 0, 1.0f);
     s_arrive.drawing = 0;
-    if (s_arrive.on && UiTime() - s_arrive.at >= ARRIVE_TOTAL) arrive_end();
+    if (s_arrive.on && UiTime() - s_arrive.at >= arrive_total()) arrive_end();
 }
 
 // online_begin, after UiBegin: the screen a little bigger, settling to its size.
@@ -19032,10 +20103,71 @@ static void arrive_under(void)
     UiSetOuter(1.0f, 0, 0, 1.0f);
     s_arrive.drawing = 0;
     if (!s_arrive.on) return;
-    if (te >= ARRIVE_TOTAL) { arrive_end(); return; }
+    if (te >= arrive_total()) { arrive_end(); return; }
     s_arrive.drawing = 1;
     s_onlineAt = UiTime() - 10.0f;   // (no entrance of its own: it comes out of the tunnel)
-    UiSetOuter(1.0f + 0.07f * (1.0f - wiz_ease(te / ARRIVE_TOTAL)), 0, 0, 1.0f);
+    if (s_tin.on)
+    {
+        // A2: the menus' background, the tunnel speeding on it; the hub hidden, then growing out of its far end
+        const float cx = UI_WIDTH * 0.5f, cy = UI_HEIGHT * 0.5f, dt = te - s_tin.last > 0.1f ? 0.1f : te - s_tin.last;
+        float speed, m, k, zx;
+        XINPUT_STATE st;
+        int pad = 0;
+        if (XInputGetState(0, &st) == ERROR_SUCCESS) pad = st.Gamepad.wButtons & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START);
+        if ((pad & ~s_tin.prevPad) && te > 0.3f && te < TIN_FULL)
+        {
+            // cut short: straight to the light
+            s_arrive.at -= TIN_FULL - te;
+            xb_audio_online_intro(2);
+            s_tin.prevPad = pad;
+            return;
+        }
+        s_tin.prevPad = pad;
+        if (te < INTRO_STILL) speed = 0.04f;
+        else if (te < INTRO_FAST) { const float e = (te - INTRO_STILL) / (INTRO_FAST - INTRO_STILL); speed = 0.04f + 4.0f * e * e; }
+        else if (te < INTRO_LANDS) speed = 4.0f + 2.0f * (te - INTRO_FAST) / (INTRO_LANDS - INTRO_FAST);
+        else speed = 6.0f + (te > INTRO_EXIT ? 6.0f * (te - INTRO_EXIT) : 0.0f);
+        s_tin.dist += speed * dt;
+        s_tin.last = te;
+        zx = te > INTRO_EXIT ? tun_exit_depth((te - INTRO_EXIT) / (TIN_FULL - INTRO_EXIT) > 1 ? 1 : (te - INTRO_EXIT) / (TIN_FULL - INTRO_EXIT)) : TUN_FAR + 10.0f;
+        UiBackdrop();
+        browser_effect();
+        if (te < TIN_FULL + 0.5f)
+        {
+            // (12-25: on a little past the light, fading - not cut)
+            const float fin = te < TIN_FULL ? 1.0f : 1.0f - (te - TIN_FULL) / 0.5f;
+            tun_style_draw(s_tin.tn, te, s_tin.dist, 0.7f * fin * (te < INTRO_FAST - 0.4f ? 0.0f : te < INTRO_FAST + 0.3f ? wiz_ease((te - (INTRO_FAST - 0.4f)) / 0.7f) : 1.0f), zx);
+        }
+        s_tin.speed = speed;
+        s_tin.dt = dt;
+        m = te < TIN_GROW ? 0.0f : (te - TIN_GROW) / (TIN_FULL - TIN_GROW) > 1 ? 1.0f : (te - TIN_GROW) / (TIN_FULL - TIN_GROW);
+        // flown at: its size one over its distance (from 14 times away to here) - slow far off, rushing in at the end -
+        // and fading in out of the tunnel's dark
+        k = 1.0f / (14.0f - 13.0f * m);
+        s_tin.k = m > 0 ? k : 0.0f;
+        UiSetOuter(k, 0, 0, m > 0 ? (m < 0.35f ? m / 0.35f : 1.0f) : 0.0f);
+        {
+            // the controllers: still, humming up with the speed, the thump at full speed, harder to the light, a tap at the logo
+            const float since = te - INTRO_LANDS;
+            float lv;
+            if (te >= TIN_FULL) lv = te - TIN_FULL < 0.2f ? 1.0f - (te - TIN_FULL) * 3.0f : 0.0f;
+            else if (te > INTRO_EXIT) lv = 0.35f + 0.65f * (te - INTRO_EXIT) / (TIN_FULL - INTRO_EXIT);
+            else if (te < INTRO_STILL) lv = 0.0f;
+            else if (since < 0) lv = 0.05f + 0.5f * speed / 6.0f;
+            else lv = since < 0.16f ? 1.0f : 0.35f;
+            tun_rumble(s_arrive.rumble, lv);
+        }
+        return;
+    }
+    if (s_bridge.on)
+    {
+        // the bridge's way in, its end: the hub faded in, not moved (its first frames are its heaviest) - the crossfade
+        // drifting in a little
+        const float f = te / arrive_total(), e = wiz_ease(f);
+        if (s_bridge.style == 2) { UiBackdrop(); browser_effect(); }   // (under its drift: no edge)
+        UiSetOuter(1.0f, s_bridge.style == 2 ? 60.0f * (1.0f - e) : 0.0f, 0, s_bridge.style == 2 ? e : 0.6f + 0.4f * e);
+    }
+    else UiSetOuter(1.0f + 0.07f * (1.0f - wiz_ease(te / ARRIVE_TOTAL)), 0, 0, 1.0f);
     // The controllers: the last pulse, out into the light.
     tun_rumble(s_arrive.rumble, te < 0.16f ? 1.0f : 0.0f);
 }
@@ -19048,6 +20180,44 @@ static void arrive_over(void)
     s_arrive.drawing = 0;
     te = UiTime() - s_arrive.at;
     UiSetOuter(1.0f, 0, 0, 1.0f);
+    if (s_tin.on)
+    {
+        const float cx = UI_WIDTH * 0.5f, cy = UI_HEIGHT * 0.5f;
+        if (s_tin.k > 0 && s_tin.k < 1.0f)
+        {
+            // the hub's edges soft: a dark glow round its box, thinning as it comes (no hard picture's edge)
+            const float w = UI_WIDTH * s_tin.k, h = UI_HEIGHT * s_tin.k, g = 4.0f + 24.0f * s_tin.k;
+            int q;
+            for (q = 0; q < 6; q++)
+            {
+                // rings inwards from its edge, darker at the edge (its box melting into the tunnel)
+                const float in = g * q / 6.0f;
+                UiRoundRing(cx - w * 0.5f + in, cy - h * 0.5f + in, w - 2 * in, h - 2 * in, 0, g / 6.0f + 1.0f, TUN_DARK(190 * (1.0f - s_tin.k) * (1.0f - q / 6.0f)));
+            }
+        }
+        intro_stars(cx, cy, te < TIN_FULL ? s_tin.speed : 0.05f, s_tin.dt, te, te < TIN_FULL ? 0.8f : te < TIN_FULL + 1.0f ? 0.8f * (1.0f - (te - TIN_FULL)) : 0.0f);
+        if (te > INTRO_LANDS && te < INTRO_LANDS + 0.5f)
+            UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(70 * expf(-(te - INTRO_LANDS) / 0.1f)), 40, 140, 255));   // full speed: a blue pulse
+        if (te > TIN_FULL - 0.4f && te < TIN_FULL) UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(150 * (te - (TIN_FULL - 0.4f)) / 0.4f), 190, 210, 255));
+        if (te >= TIN_FULL)
+        {
+            // the light lifting off the hub, the logo over it, then the hub alone
+            const float tl = te - TIN_FULL, k = wiz_ease(tl / 0.4f > 1 ? 1 : tl / 0.4f), out = tl > 0.7f ? (tl - 0.7f) / 0.3f : 0.0f;
+            UiRect(0, 0, UI_WIDTH, UI_HEIGHT, TUN_DARK(140 * (1.0f - (tl > 1 ? 1 : tl))));
+            if (tl < 0.35f) UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(150 * (1.0f - tl / 0.35f)), 190, 210, 255));
+            UiShadow(cx - 360, cy - 70, 720, 140, 70, 90, D3DCOLOR_ARGB((int)(60 * k * (1.0f - out)), 40, 170, 255));
+            UiOnlineLogo(cx, cy, INTRO_LOGO_H * (1.25f - 0.25f * k), k * (1.0f - out));
+        }
+        return;
+    }
+    if (s_bridge.on)
+    {
+        const float f = te / arrive_total() > 1 ? 1 : te / arrive_total(), s = (1.0f - cosf(3.14159f * f)) * 0.5f;
+        if (s_bridge.style == 0) bridge_blades(1.0f - f, 0);                    // the blades going off to the left
+        else if (s_bridge.style == 1) bridge_circle(1500.0f, 1.0f - wiz_ease(f));   // the circle fading off it
+        else bridge_menu(-60.0f * s, 0, UI_WIDTH, UI_HEIGHT, 0, 0, 1, 1, 1.0f - s);  // the menu drifting off through it
+        return;
+    }
     UiRect(0, 0, UI_WIDTH, UI_HEIGHT, TUN_DARK(255 * (1.0f - wiz_ease(te / ARRIVE_TOTAL))));
 }
 
@@ -19181,6 +20351,117 @@ static void online_intro(IDirect3DDevice9 *dev, int leaving = 0, int rumble = 0)
     s_arrive.on = 1;
 }
 
+// LAIKA Online's way in down the tunnel over its first screen (s_tin, A2): the tunnel, the stars and its sound set off,
+// the hub's buttons held; the rest is drawn in the hub's first frames (arrive_under / arrive_over).
+static void online_tunnel_in(int rumble)
+{
+    static Tunnel tn;   // (its nodes: off the stack)
+    arrive_end();
+    s_tunStyle = tun_pick();
+    tun_open(&tn, s_tunStyle);
+    intro_stars_init(UI_WIDTH * 0.5f, UI_HEIGHT * 0.5f);
+    xb_audio_music_pause(1);
+    xb_audio_online_intro(1);
+    s_tunRumbleSent = -1;
+    s_tin.tn = &tn;
+    s_tin.last = 0;
+    s_tin.dist = 0;
+    s_tin.prevPad = XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START;   // (the A that opened it is not a cut)
+    s_tin.on = 1;
+    UiInputHold(1);
+    s_arrive.at = UiTime();
+    s_arrive.rumble = rumble;
+    s_arrive.drawing = 0;
+    s_arrive.on = 1;
+}
+
+// LAIKA Online's way in (leaving 0) or out, joined to the menus (s_bridge): the screen left grabbed, then the style's
+// first part here - the tile growing and the tunnel (0), the menu sinking into the tunnel (1), nothing (2: all of it in
+// the hub's first frames, arrive_under/arrive_over); the way in ends in the hub's first frames. The way out backwards:
+// the hub shrinking into the tunnel (0, 1) or sliding off to the right (2), then the menus coming out of the dark.
+// A, B or START end it at once. The controllers pulse along; the menus' music waits.
+static void online_bridge(IDirect3DDevice9 *dev, int leaving, int rumble)
+{
+    static const float inDur[3] = { 0.35f, 0.4f, 0.0f }, outDur[3] = { 0.6f, 0.45f, 0.35f };
+    const float start = UiTime();
+    float dur;
+    UiInput in;
+    arrive_end();
+    if (!leaving) s_bridge.style = (int)(GetTickCount() % 3);   // (leaving: the way in's, backwards)
+    if (s_bridge.style < 0 || s_bridge.style > 2) s_bridge.style = 0;
+    if (s_bridge.menu) UiImageRelease(dev, s_bridge.menu);
+    s_bridge.dev = dev;
+    s_bridge.menu = UiGrabScreen(dev, &s_bridge.mw, &s_bridge.mh);
+    if (!s_bridge.haveFrom || leaving)
+    {
+        s_bridge.from[0] = 490; s_bridge.from[1] = 300; s_bridge.from[2] = 300; s_bridge.from[3] = 120;
+    }
+    s_bridge.haveFrom = 0;
+    s_bridge.on = !leaving;
+    dur = leaving ? outDur[s_bridge.style] : inDur[s_bridge.style];
+    xb_audio_music_pause(1);
+    if (!leaving) xb_audio_ui_sound(XB_SFX_OPEN);
+    UiInputInit(&in);
+    s_tunRumbleSent = -1;
+    for (;;)
+    {
+        const float t = UiTime() - start, f = dur > 0 ? t / dur : 1.0f;
+        const WORD down = UiInputPoll(&in);
+        if (f >= 1.0f || ((down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)) && t > 0.1f)) break;
+        tun_rumble(rumble, f < 0.2f ? 0.6f : 0.25f);
+        dev->Clear(0, NULL, D3DCLEAR_TARGET, TUN_DARK(255), 1.0f, 0);
+        UiBegin(dev);
+        UiBackdrop();      // (over the interface's own background, user 12-24: the portals part of the menus)
+        browser_effect();
+        if (!leaving && s_bridge.style == 0)
+        {
+            bridge_menu(0, 0, UI_WIDTH, UI_HEIGHT, 0, 0, 1, 1, 1.0f);
+            bridge_blades(f, 1);   // the blades sweeping in from the right
+        }
+        else if (!leaving && s_bridge.style == 1)
+        {
+            // the circle out of LAIKA Online's tile until it covers the screen
+            bridge_menu(0, 0, UI_WIDTH, UI_HEIGHT, 0, 0, 1, 1, 1.0f);
+            bridge_circle(40.0f + 1460.0f * wiz_ease(f) * wiz_ease(f), 1.0f);
+        }
+        else if (leaving)
+        {
+            // the way out: the hub drawn as it was, then blades over it and off to the right (0), shrinking a little into
+            // the circle (1), drifting off to the right and fading (2) - the background under it
+            if (s_bridge.style == 0)
+            {
+                if (f < 0.5f) { bridge_menu(0, 0, UI_WIDTH, UI_HEIGHT, 0, 0, 1, 1, 1.0f); bridge_blades(f * 2.0f, 0); }
+                else bridge_blades(1.0f - (f - 0.5f) * 2.0f, 1);
+            }
+            else if (s_bridge.style == 1)
+            {
+                const float k = 1.0f - 0.08f * wiz_ease(f);
+                bridge_menu(640 - UI_WIDTH * k * 0.5f, 360 - UI_HEIGHT * k * 0.5f, UI_WIDTH * k, UI_HEIGHT * k, 0, 0, 1, 1, 1.0f - wiz_ease(f));
+            }
+            else bridge_menu(60.0f * wiz_ease(f), 0, UI_WIDTH, UI_HEIGHT, 0, 0, 1, 1, 1.0f - wiz_ease(f));
+        }
+        UiEnd();
+        dev->Present(NULL, NULL, NULL, NULL);
+        Sleep(8);
+    }
+    if (leaving)
+    {
+        // back to the menus out of the dark
+        if (s_bridge.menu) UiImageRelease(dev, s_bridge.menu);
+        s_bridge.menu = NULL;
+        tun_rumble(rumble, 0);
+        s_tunRumbleSent = -1;
+        xb_audio_music_pause(0);
+        UiFadeFrom(0.2f, 0.35f);   // (out of the background, softly)
+        return;
+    }
+    // the hub's first frames go on with it (arrive_under / arrive_over)
+    s_arrive.at = UiTime();
+    s_arrive.rumble = rumble;
+    s_arrive.drawing = 0;
+    s_arrive.on = 1;
+}
+
 
 // Settings > Online play: the list of what it has, the general chat beside it to read (written in Play
 // online), read again every few seconds; the player's profile in the top right corner. 1 when a game starts.
@@ -19289,7 +20570,11 @@ static int soc_job_start(int k, const char *name, int chip)
     strncpy(j->name, name ? name : "", sizeof(j->name) - 1);
     j->name[sizeof(j->name) - 1] = 0;
     InterlockedExchange(&j->state, 1);
-    h = CreateThread(NULL, 0, soc_job, (LPVOID)(INT_PTR)k, 0, NULL);
+    {
+        h = CreateThread(NULL, 0, soc_job, (LPVOID)(INT_PTR)k, CREATE_SUSPENDED, NULL);
+        if (h) XSetThreadProcessor(h, 3);   // (away from the menu's thread: it froze while they read, 12-24)
+        if (h) ResumeThread(h);
+    }
     if (!h) { InterlockedExchange(&j->state, 0); return 0; }
     CloseHandle(h);
     return 1;
@@ -19397,6 +20682,13 @@ static void online_launch_link(IDirect3DDevice9 *dev)
 // changed (the gamertag, the avatar: A) and how to ask for an avatar of one's own; on the right the statistics (the time
 // played, the games, the place in the ranking) and each game's time with a bar.
 // In the hub's panel (its tabs over it): LB/RB or left / right give the hub back with *tabMove -1 or 1, B with 0.
+// (the home's tiles, below with the hub: the profile is drawn as the home since 12-24)
+#define HH_SOFT D3DCOLOR_ARGB(255, 196, 202, 214)
+static void hub_home_tile(float x, float y, float w, float h, D3DCOLOR top, D3DCOLOR bottom, const char *name, const char *sub, int picked,
+                          int subLines = 1);
+static void hub_home_icon(int icon, float cx, float cy, float scale, D3DCOLOR col);
+static void hub_home_heading(int icon, float x, float cy, int label);
+
 static void online_myprofile(IDirect3DDevice9 *dev, int *tabMove)
 {
     static UiAnim selAnim;
@@ -19404,6 +20696,7 @@ static void online_myprofile(IDirect3DDevice9 *dev, int *tabMove)
     static int have;
     UiInput in;
     int sel = 0, top = 0, k, trig = 3;
+    const float openAt = UiTime();   // (its way in: as the hub's pages, from the right fading in)
     soc_job_start(SJ_MYSTATS, OnlineMe()->tag, 0);
     hub_input_init(&in);
     for (;;)
@@ -19415,14 +20708,15 @@ static void online_myprofile(IDirect3DDevice9 *dev, int *tabMove)
         const int n = have ? (int)st.list.size() : 0, rows = 5;
         WORD down = UiInputPoll(&in);
         if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) { xb_audio_ui_sound(XB_SFX_BACK); *tabMove = 0; return; }
-        if (down & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
+        if (down & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
         {
             xb_audio_ui_sound(XB_SFX_TAB);
-            *tabMove = (down & (XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_RIGHT)) ? 1 : -1;
+            *tabMove = (down & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : -1;
             return;
         }
-        if (down & XINPUT_GAMEPAD_DPAD_DOWN) { sel = (sel + 1) % 4; xb_audio_ui_sound(XB_SFX_MOVE); }
-        if (down & XINPUT_GAMEPAD_DPAD_UP) { sel = (sel + 3) % 4; xb_audio_ui_sound(XB_SFX_MOVE); }
+        // its four choices two by two (12-24): left / right within a row, up / down within a column
+        if (down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) { sel ^= 1; xb_audio_ui_sound(XB_SFX_MOVE); }
+        if (down & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN)) { sel ^= 2; xb_audio_ui_sound(XB_SFX_MOVE); }
         {
             // LT / RT: the games' list up and down.
             const int pressed = exp_triggers(&trig);
@@ -19465,91 +20759,99 @@ static void online_myprofile(IDirect3DDevice9 *dev, int *tabMove)
         online_begin(dev, "online_hub");   // (the hub's tabs: one screen, no entrance between them)
         hub_chrome(OH_PROFILE, OnlineUnread("") != 0);
         {
-            // The player.
-            const int ci = online_country_index(me->country);
-            const float cx = lx + leftW * 0.5f, cy = y + 160;
-            float fw;
-            UiRoundRect(lx, y + 94, leftW, h - 114, 16, D3DCOLOR_ARGB(12, 255, 255, 255), D3DCOLOR_ARGB(12, 255, 255, 255));
-            UiRoundRing(lx, y + 94, leftW, h - 114, 16, 1.0f, D3DCOLOR_ARGB(26, 255, 255, 255));
-            UiCircle(cx, cy, 60, SEL_LO(70));
-            online_avatar(cx, cy, 52, me->avatar, me->tag);
-            UiRoundRing(cx - 56, cy - 56, 112, 112, 56, 2.5f, D3DCOLOR_ARGB(255, 190, 170, 255));
-            UiCircle(cx + 40, cy + 40, 10, D3DCOLOR_ARGB(255, 20, 20, 32));
-            UiCircle(cx + 40, cy + 40, 7, ONLINE_GREEN);
-            UiText(UI_BOLD, 28, cx, cy + 86, online_tag_colour(me->tag), me->tag, UI_CENTER);
-            fw = UiTextWidth(UI_REGULAR, 16, online_country_name(ci)) + (ci < FLAG_COUNTRIES ? 30 : 0);
-            if (ci < FLAG_COUNTRIES) online_flag(cx - fw * 0.5f, cy + 116, 15, ci);
-            UiText(UI_REGULAR, 16, cx + fw * 0.5f, cy + 116, UI_COL_TEXT2, online_country_name(ci), UI_RIGHT);
-            if (me->avatar >= ONLINE_AVATAR_CUSTOM)
+            const float pt = (UiTime() - openAt) / 0.28f, pe = ease_out(pt < 0 ? 0 : pt > 1 ? 1 : pt);
+            UiSetShift(36.0f * (1 - pe), 0, pe);
+        }
+        {
+            // (12-24, proto_perfil: as the home - tiles on the backdrop in LAIKA Launch's colours, a white icon in each)
+            const float X0 = OH_X + 8, Y0 = OH_Y + 50, LW = 360, RX = X0 + LW + 20, RW = OH_X + OH_W - 8 - RX;
+            const D3DCOLOR white = D3DCOLOR_ARGB(255, 255, 255, 255);
+            char value[3][48], line[160];
             {
-                // an avatar of one's own: a yellow tag under the country
-                const float pw = UiTextWidth(UI_BOLD, 13, Tr(T_PREMIUM_AVATAR)) + 26;
-                premium_tag(cx - pw * 0.5f, cy + 139, 13);
+                // The player: a night-blue tile - the avatar big, the gamertag (the team's blue light, a premium avatar's gold),
+                // the flag and country, the time played under them.
+                const int ci = online_country_index(me->country);
+                const float ax = X0 + 75, ay = Y0 + 77;
+                float fw;
+                UiRoundRect(X0, Y0, LW, 220, 0, D3DCOLOR_ARGB(255, 42, 58, 96), D3DCOLOR_ARGB(255, 30, 40, 70));
+                online_avatar(ax, ay, 55, me->avatar, me->tag);
+                UiCircle(ax + 42, ay + 42, 10, D3DCOLOR_ARGB(255, 20, 20, 32));
+                UiCircle(ax + 42, ay + 42, 7, ONLINE_GREEN);
+                UiTextFit(UI_BOLD, 24, LW - 166, me->tag, line, sizeof(line));
+                if (online_staff(me->tag)) glow_name(UI_BOLD, 24, X0 + 146, Y0 + 62, D3DCOLOR_ARGB(255, 110, 180, 255), D3DCOLOR_ARGB(255, 60, 140, 255), line);
+                else if (me->avatar >= ONLINE_AVATAR_CUSTOM) glow_name(UI_BOLD, 24, X0 + 146, Y0 + 62, D3DCOLOR_ARGB(255, 255, 214, 80), D3DCOLOR_ARGB(255, 255, 190, 40), line);
+                else UiText(UI_BOLD, 24, X0 + 146, Y0 + 62, UI_COL_TEXT, line, UI_LEFT);
+                fw = ci < FLAG_COUNTRIES ? online_flag(X0 + 146, Y0 + 96, 15, ci) + 8 : 0;
+                UiText(UI_REGULAR, 15, X0 + 146 + fw, Y0 + 96, HH_SOFT, online_country_name(ci), UI_LEFT);
+                if (have)
+                {
+                    online_time(st.minutes, value[0], sizeof(value[0]));
+                    _snprintf(line, sizeof(line) - 1, "%s  " UI_CH_MIDDOT "  %s", value[0], Tr(T_ONLINE_TOTAL));
+                    line[sizeof(line) - 1] = 0;
+                    UiText(UI_BOLD, 16, X0 + 20, Y0 + 190, UI_COL_TEXT, line, UI_LEFT);
+                }
             }
             for (k = 0; k < 4; k++)
             {
-                // What can be changed, an avatar of one's own (its price beside it), then LAIKA Launch linked.
+                // What can be changed: four tiles two by two (the gamertag, the avatar; an avatar of one's own in gold with its
+                // price, LAIKA Launch linked in teal); the one picked in the white frame.
                 static const int label[4] = { T_ONLINE_CHANGE_TAG, T_ONLINE_CHANGE_AVATAR, T_ONLINE_CUSTOM_AVATAR, T_LINK_LAUNCH };
                 static const int icon[4] = { UI_ICON_SLIDERS, UI_ICON_PERSON, UI_ICON_PALETTE, UI_ICON_PLAY };
-                const D3DCOLOR icol[4] = { D3DCOLOR_ARGB(255, 90, 200, 255), D3DCOLOR_ARGB(255, 180, 140, 255), D3DCOLOR_ARGB(255, 255, 205, 70),
-                                           D3DCOLOR_ARGB(255, 110, 150, 255) };
-                const float by = y + 300 + k * 52;
-                const int s1 = k == sel;
-                if (s1)
+                static const D3DCOLOR cTop[4] = { D3DCOLOR_ARGB(255, 40, 44, 58), D3DCOLOR_ARGB(255, 40, 44, 58), D3DCOLOR_ARGB(255, 190, 150, 40), D3DCOLOR_ARGB(255, 24, 84, 96) };
+                static const D3DCOLOR cBot[4] = { D3DCOLOR_ARGB(255, 26, 29, 40), D3DCOLOR_ARGB(255, 26, 29, 40), D3DCOLOR_ARGB(255, 150, 112, 24), D3DCOLOR_ARGB(255, 16, 60, 72) };
+                const float tx = X0 + (k % 2) * 186, ty = Y0 + 232 + (k / 2) * 106;
+                hub_home_tile(tx, ty, 174, 94, cTop[k], cBot[k], Tr(label[k]), k == 2 ? "10 USD" : "", 0);
+                hub_home_icon(icon[k], tx + 28, ty + 26, 1.1f, white);
+            }
+            {
+                static UiAnim frame[4];
+                glide_frame(frame, X0 + (sel % 2) * 186, Y0 + 232 + (sel / 2) * 106, 174, 94);
+            }
+            {
+                // The numbers: three tiles (the time night blue, the games green, the place gold), a white icon in each corner.
+                static const int tl[3] = { T_ONLINE_TOTAL, T_ONLINE_GAMES, T_ONLINE_POS };
+                static const int ti[3] = { UI_ICON_CLOCK, UI_ICON_CONTROLS, UI_ICON_TROPHY };
+                static const D3DCOLOR nTop[3] = { D3DCOLOR_ARGB(255, 42, 58, 96), D3DCOLOR_ARGB(255, 24, 100, 56), D3DCOLOR_ARGB(255, 150, 112, 24) };
+                static const D3DCOLOR nBot[3] = { D3DCOLOR_ARGB(255, 30, 40, 70), D3DCOLOR_ARGB(255, 16, 76, 42), D3DCOLOR_ARGB(255, 112, 82, 16) };
+                const float tw = (RW - 24) / 3;
+                int most = 1;
+                if (have)
                 {
-                    UiRoundRect(lx + 16, by, leftW - 32, 46, 14, D3DCOLOR_ARGB(230, 70, 52, 130), D3DCOLOR_ARGB(230, 62, 46, 116));
-                    UiRoundRing(lx + 16, by, leftW - 32, 46, 14, 2.0f, D3DCOLOR_ARGB(255, 190, 170, 255));
+                    online_time(st.minutes, value[0], sizeof(value[0]));
+                    _snprintf(value[1], sizeof(value[1]), "%d", st.games);
+                    _snprintf(value[2], sizeof(value[2]), st.rank > 0 ? "#%d" : "-", st.rank);
                 }
-                else UiRoundRing(lx + 16, by, leftW - 32, 46, 14, 1.0f, D3DCOLOR_ARGB(34, 255, 255, 255));
-                menu_icon(icon[k], lx + 48, by + 23, icol[k]);
-                UiText(s1 ? UI_BOLD : UI_REGULAR, 19, lx + 76, by + 23, s1 ? UI_COL_TEXT : UI_COL_TEXT2, Tr(label[k]), UI_LEFT);
-                if (k == 2)
+                else for (k = 0; k < 3; k++) strcpy(value[k], "-");
+                for (k = 0; k < 3; k++)
                 {
-                    const D3DCOLOR gold = D3DCOLOR_ARGB(255, 255, 205, 70);
-                    UiRoundRect(lx + leftW - 104, by + 10, 72, 26, 13, UiAlpha(gold, 0.9f), UiAlpha(gold, 0.9f));
-                    UiText(UI_BOLD, 14, lx + leftW - 68, by + 23, D3DCOLOR_ARGB(255, 30, 24, 10), "10 USD", UI_CENTER);
+                    const float tx = RX + k * (tw + 12);
+                    UiRoundRect(tx, Y0, tw, 110, 0, nTop[k], nBot[k]);
+                    UiTextFit(UI_REGULAR, 30, tw - 28, value[k], line, sizeof(line));
+                    UiText(UI_REGULAR, 30, tx + 14, Y0 + 62, UI_COL_TEXT, line, UI_LEFT);
+                    UiText(UI_REGULAR, 13, tx + 14, Y0 + 92, HH_SOFT, Tr(tl[k]), UI_LEFT);
+                    hub_home_icon(ti[k], tx + tw - 30, Y0 + 30, 1.1f, white);
+                }
+                // Each game's time: a row each, its bar under it (LT/RT up and down the list).
+                hub_home_heading(UI_ICON_CONTROLS, RX, Y0 + 132, T_ONLINE_MY_GAMES);
+                for (k = 0; k < n; k++) if (st.list[k].minutes > most) most = st.list[k].minutes;
+                if (!n) UiText(UI_REGULAR, 17, RX + RW * 0.5f, Y0 + 290, UI_COL_TEXT3, Tr(have ? T_ONLINE_EMPTY : T_ONLINE_CONNECTING), UI_CENTER);
+                for (k = 0; k < rows && top + k < n; k++)
+                {
+                    const float ry = Y0 + 146 + k * 58, bw = RW - 28;
+                    char fit[120], tm[48];
+                    UiRoundRect(RX, ry, RW, 50, 0, D3DCOLOR_ARGB(235, 34, 38, 52), D3DCOLOR_ARGB(235, 26, 29, 40));
+                    UiRoundRing(RX, ry, RW, 50, 0, 1.0f, D3DCOLOR_ARGB(255, 110, 118, 140));   // (the lists' fine border)
+                    online_time(st.list[top + k].minutes, tm, sizeof(tm));
+                    UiTextFit(UI_BOLD, 15, RW - 150, st.list[top + k].game.c_str(), fit, sizeof(fit));
+                    UiText(UI_BOLD, 15, RX + 14, ry + 17, UI_COL_TEXT, fit, UI_LEFT);
+                    UiText(UI_BOLD, 14, RX + RW - 14, ry + 17, HH_SOFT, tm, UI_RIGHT);
+                    UiRect(RX + 14, ry + 34, bw, 4, D3DCOLOR_ARGB(255, 50, 54, 70));
+                    UiRect(RX + 14, ry + 34, bw * st.list[top + k].minutes / most, 4, D3DCOLOR_ARGB(255, 120, 150, 255));
                 }
             }
+            (void)selAnim; (void)x; (void)y; (void)w; (void)h; (void)lx; (void)leftW; (void)rx; (void)rw;
         }
-        {
-            // The statistics: three tiles, then each game's time.
-            static const int tl[3] = { T_ONLINE_TOTAL, T_ONLINE_GAMES, T_ONLINE_POS };
-            const D3DCOLOR col[3] = { D3DCOLOR_ARGB(255, 120, 175, 255), ONLINE_GREEN, D3DCOLOR_ARGB(255, 255, 205, 70) };
-            const float tw = (rw - 28) / 3;
-            char value[3][48];
-            int most = 1;
-            UiText(UI_BOLD, 18, rx, y + 110, UI_COL_TEXT2, Tr(T_ONLINE_MY_STATS), UI_LEFT);
-            if (have)
-            {
-                online_time(st.minutes, value[0], sizeof(value[0]));
-                _snprintf(value[1], sizeof(value[1]), "%d", st.games);
-                _snprintf(value[2], sizeof(value[2]), st.rank > 0 ? "#%d" : "-", st.rank);
-            }
-            else for (k = 0; k < 3; k++) strcpy(value[k], "-");
-            for (k = 0; k < 3; k++)
-            {
-                const float tx = rx + k * (tw + 14), ty = y + 128;
-                UiRoundRect(tx, ty, tw, 84, 14, D3DCOLOR_ARGB(14, 255, 255, 255), D3DCOLOR_ARGB(14, 255, 255, 255));
-                UiRoundRing(tx, ty, tw, 84, 14, 1.0f, D3DCOLOR_ARGB(30, 255, 255, 255));
-                UiRoundRect(tx, ty, 5, 84, 2.5f, UiAlpha(col[k], 0.86f), UiAlpha(col[k], 0.86f));
-                UiText(UI_BOLD, 28, tx + 22, ty + 32, col[k], value[k], UI_LEFT);
-                UiText(UI_REGULAR, 15, tx + 22, ty + 62, UI_COL_TEXT2, Tr(tl[k]), UI_LEFT);
-            }
-            UiText(UI_BOLD, 17, rx, y + 240, UI_COL_TEXT2, Tr(T_ONLINE_MY_GAMES), UI_LEFT);
-            for (k = 0; k < n; k++) if (st.list[k].minutes > most) most = st.list[k].minutes;
-            if (!n) UiText(UI_REGULAR, 17, rx + rw * 0.5f, y + 330, UI_COL_TEXT3, Tr(T_ONLINE_EMPTY), UI_CENTER);
-            for (k = 0; k < rows && top + k < n; k++)
-            {
-                const float ry = y + 258 + k * 46, cy = ry + 20, bw = rw - 120;
-                char fit[120], t[48];
-                UiTextFit(UI_REGULAR, 17, rw - 130, st.list[top + k].game.c_str(), fit, sizeof(fit));
-                UiText(UI_REGULAR, 17, rx, cy - 8, UI_COL_TEXT, fit, UI_LEFT);
-                online_time(st.list[top + k].minutes, t, sizeof(t));
-                UiText(UI_BOLD, 15, rx + rw, cy - 8, UI_COL_TEXT2, t, UI_RIGHT);
-                UiRoundRect(rx, cy + 8, bw, 6, 3, D3DCOLOR_ARGB(30, 255, 255, 255), D3DCOLOR_ARGB(30, 255, 255, 255));
-                UiRoundRect(rx, cy + 8, bw * st.list[top + k].minutes / most, 6, 3, SEL_HI(255), SEL_LO(255));
-            }
-        }
+        UiSetShift(0, 0, 1.0f);
         UiScreenFooterSmall(Tr(T_FOOT_OHUB_PROFILE));
         online_end();
         UiPresent(dev);
@@ -19900,7 +21202,7 @@ static int online_hub(IDirect3DDevice9 *dev, Config *c)
     }
     online_avatars_load(dev);   // (before the tunnel: its way out goes on in the hub's first frames)
     laika_load(dev);            // Laika lying on the hub's top edge (kept already when the main menu holds her)
-    online_intro(dev, 0, c->rumble);
+    online_intro(dev, 0, c->rumble);   // (the original tunnel, shorter, 16:9 and softer since 12-25)
     r = online_hub_run(dev, c);
     arrive_end();
     laika_free(dev);
@@ -19930,21 +21232,32 @@ static void top_fetch_start(char period)
     if (s_topFetch.state != 0) return;
     s_topFetch.period = period;
     InterlockedExchange(&s_topFetch.state, 1);
-    h = CreateThread(NULL, 0, top_fetch, NULL, 0, NULL);
+    h = CreateThread(NULL, 0, top_fetch, NULL, CREATE_SUSPENDED, NULL);
+    if (h) { XSetThreadProcessor(h, 3); ResumeThread(h); }   // (away from the menu's thread: it froze while they read, 12-24)
     if (h) CloseHandle(h);
     else InterlockedExchange(&s_topFetch.state, 0);
 }
 
 // The room the hub offers first (its "recommended room"; the quick match's): the first one open to all with a place left
-// whose game is in the list, else one whose game is not known to be missing; -1 none.
-static int hub_pick_room(const std::vector<OnlineRoomInfo> &rooms)
+// whose game is in the list, else one whose game is not known to be missing; else (an open room before who plays on
+// their own, user 12-24) one with a password and a place left - a friend's first, then the fullest; -1 none.
+static int hub_pick_room(const std::vector<OnlineRoomInfo> &rooms, const std::vector<OnlineUser> &users)
 {
-    int k;
+    int k, j, best = -1, bestScore = -1;
     for (k = 0; k < (int)rooms.size(); k++)
         if (!rooms[k].locked && rooms[k].players < rooms[k].max && online_lan_ok(&rooms[k]) && online_have_game(&rooms[k]) == 1) return k;
     for (k = 0; k < (int)rooms.size(); k++)
         if (!rooms[k].locked && rooms[k].players < rooms[k].max && online_lan_ok(&rooms[k]) && online_have_game(&rooms[k]) < 0) return k;
-    return -1;
+    for (k = 0; k < (int)rooms.size(); k++)
+    {
+        int score;
+        if (rooms[k].players >= rooms[k].max || !online_lan_ok(&rooms[k]) || !online_have_game(&rooms[k])) continue;
+        score = rooms[k].players * 2 + (online_have_game(&rooms[k]) == 1);
+        for (j = 0; j < (int)users.size(); j++)
+            if (users[j].isFriend && !strcmp(users[j].name, rooms[k].host)) score += 1000;
+        if (score > bestScore) { best = k; bestScore = score; }
+    }
+    return best;
 }
 
 // The hub's row under the recommended room: a room waiting as a small card 64 high (box, name, game, places, its tag).
@@ -20001,59 +21314,523 @@ static UiAnim s_ohTabX, s_ohTabW;
 
 // The backdrop, the panel, the logo with Laika lying beside it, the tabs in the panel's top (the one picked bright, a bar
 // of its colour sliding under it; a pink dot on Social when something waits there) and the player in the top right.
+static void x360_case(const char *src, char *o, int size, int upper);   // (with the Xbox 360 home, below)
+
+// The home (12-24) has no tabs: hub_chrome(-1) shows "LAIKA Online" and its counts there, a section opened from it its name.
+static int s_hubOnline = -1, s_hubRooms = 0;   // the home's counts and the corner's "N online" (the hub's lobby read)
+
 static void hub_chrome(int sel, int socialDot)
 {
-    const float x = OH_X, y = OH_Y, w = OH_W, h = OH_H, ty = y + 40, tile = 40;   // (bigger: 3.6.9)
     const OnlineProfile *me = OnlineMe();
-    float tw[OH_COUNT], total = 0, tx, gap = 40, fs = 22;
-    int k;
-    hub_frame("", NULL, x, y, w, h);
-    UiOnlineLogo(x + 100, 54, 40);   // the LAIKA 64 ONLINE logo, top left
+    const int bare = sel == -2, home = sel == -1, flat = home || bare || sel == OH_SOCIAL || sel == OH_PROFILE || sel == OH_TOP || sel == OH_COMMUNITY || sel == OH_DONATE;   // (Social and Profile as the home since 12-24; -2: the backdrop alone)
+    // (Social without the player's corner since 12-24: its title up where the corner was, its lists taller)
+    const float x = OH_X, y = OH_Y, w = OH_W, ty = sel == OH_SOCIAL || sel == OH_TOP ? 58 : sel == OH_COMMUNITY || sel == OH_DONATE ? 50 : y + (flat ? 14 : 40);   // (the home's title higher, its tiles with it)
+    char lab[64], t[96];
+    (void)socialDot;   // (the home's Social tile shows it)
+    // The backdrop; the panel only under a section's page (the home's tiles stand on the backdrop, as LAIKA Launch's).
+    // No LAIKA 64 ONLINE logo nor Laika lying by it any more (user 12-24).
+    UiBackdrop();
+    browser_effect();
+    if (!flat) UiPanel(x, y, w, OH_H, 22);
+    if (sel == OH_SOCIAL || sel == OH_PROFILE) UiText(UI_REGULAR, 30, x + 8, ty, UI_COL_TEXT, Tr(sel == OH_SOCIAL ? T_SOC_TITLE : T_ONLINE_PROFILE), UI_LEFT);
+    else if (sel == OH_COMMUNITY || sel == OH_DONATE) UiText(UI_REGULAR, 30, x + 8, ty, UI_COL_TEXT, Tr(s_ohLabels[sel]), UI_LEFT);   // (12-24)
+    else if (sel == OH_TOP)
     {
-        // Laika lying right of the logo, facing it, her tail wagging (a little smaller than before)
-        static Laika rest;
-        static int ready;
-        if (!ready) { laika_rest(&rest, x + 300, 78, 0.5f, 1); ready = 1; }
-        laika_draw(&rest, UiTime());
+        // Most played as Social (12-24): its name and, beside it, what it counts
+        const float tw = UiText(UI_REGULAR, 30, x + 8, ty, UI_COL_TEXT, Tr(T_TOP_MENU), UI_LEFT);
+        UiText(UI_REGULAR, 15, x + 8 + tw + 26, ty + 4, UI_COL_TEXT2, Tr(T_TOP_SUB), UI_LEFT);
     }
-    for (;;)
+    else if (home)
     {
-        // as big as they fit in the panel (a long language: smaller names, closer)
-        total = 0;
-        for (k = 0; k < OH_COUNT; k++)
+        const float tw = UiText(UI_REGULAR, 30, x + 8, ty, UI_COL_TEXT, "LAIKA Online", UI_LEFT);
+        if (s_hubOnline >= 0)
         {
-            tw[k] = tile + 12 + UiTextWidth(k == sel ? UI_BOLD : UI_REGULAR, fs, Tr(s_ohLabels[k]));
-            total += tw[k] + (k ? gap : 0);
+            char rooms[64];
+            x360_case(Tr(T_ONLINE_ON), lab, (int)sizeof(lab), 0);
+            _snprintf(rooms, sizeof(rooms) - 1, Tr(s_hubRooms == 1 ? T_OHUB_ROOMS_OPEN_1 : T_OHUB_ROOMS_OPEN_N), s_hubRooms);   // (one room: singular)
+            rooms[sizeof(rooms) - 1] = 0;
+            _snprintf(t, sizeof(t) - 1, "%d %s  " UI_CH_MIDDOT "  %s", s_hubOnline, lab, rooms);
+            t[sizeof(t) - 1] = 0;
+            UiText(UI_REGULAR, 15, x + 8 + tw + 22, ty + 4, UI_COL_TEXT2, t, UI_LEFT);
         }
-        if (total <= w - 60 || fs <= 15) break;
-        fs -= 1;
-        gap = gap > 24 ? gap - 4 : gap;
     }
-    tx = (UI_WIDTH - total) * 0.5f;
-    for (k = 0; k < OH_COUNT; k++)
+    else if (!bare)
     {
-        const int s1 = k == sel;
-        if (s1)
-        {
-            const float bx = anim_step(&s_ohTabX, tx, 0), bw = anim_step(&s_ohTabW, tw[k], 0);
-            UiRoundRect(bx, ty + 30, bw, 4, 2.0f, s_ohCol[k], s_ohCol[k]);
-        }
-        hub_icon_tile(s_ohIcons[k], tx + tile * 0.5f, ty, tile, s_ohCol[k], s1);
-        UiText(s1 ? UI_BOLD : UI_REGULAR, fs, tx + tile + 12, ty, s1 ? UI_COL_TEXT : UI_COL_TEXT2, Tr(s_ohLabels[k]), UI_LEFT);
-        if (k == OH_SOCIAL && socialDot) UiCircle(tx + tw[k] + 6, ty - 13, 5, D3DCOLOR_ARGB(255, 255, 92, 130));
-        tx += tw[k] + gap;
+        // the section's name where the tabs were, as the Xbox 360's pivots (lower case)
+        x360_case(Tr(s_ohLabels[sel]), lab, (int)sizeof(lab), 0);
+        UiText(UI_REGULAR, 30, x + 28, ty, UI_COL_TEXT, lab, UI_LEFT);
+        UiRect(x + 22, y + 82, w - 44, 1, UI_COL_LINE);
     }
-    UiRect(x + 22, y + 82, w - 44, 1, UI_COL_LINE);
+    if (sel != OH_SOCIAL && sel != OH_TOP && sel != OH_COMMUNITY && sel != OH_DONATE && !bare)   // (not in Social nor Most played: more room for their lists, user 12-24)
     {
-        // The player's profile in the top right corner: avatar, gamertag, flag and country, online.
-        const int ci = online_country_index(me->country);
-        const float ax = x + w - 26, ay = 54, nx = ax - 38, fw = ci < FLAG_COUNTRIES ? 24 + 8 : 0;
-        const float cw = UiTextWidth(UI_REGULAR, 15, online_country_name(ci));
+        // The player in the top right corner, as LAIKA Launch's: the Wi-Fi sign and the gamertag, under it how many are
+        // online (a green dot), the avatar with its dot.
+        const float ax = x + w - 26, ay = 54, nx = ax - 38;
+        float tagW;
         online_avatar(ax, ay, 26, me->avatar, me->tag);
         UiCircle(ax + 18, ay + 18, 6, ONLINE_GREEN);
-        UiText(UI_BOLD, 21, nx, ay - 11, UI_COL_TEXT, me->tag, UI_RIGHT);
-        UiText(UI_REGULAR, 15, nx, ay + 13, UI_COL_TEXT2, online_country_name(ci), UI_RIGHT);
-        online_flag(nx - cw - fw, ay + 13, 15, ci);
+        tagW = UiText(UI_BOLD, 21, nx, ay - 11, UI_COL_TEXT, me->tag, UI_RIGHT);
+        online_wifi(nx - tagW - 18, ay - 3, 20, UI_COL_TEXT);
+        if (s_hubOnline >= 0)
+        {
+            float ow;
+            x360_case(Tr(T_ONLINE_ON), lab, (int)sizeof(lab), 0);
+            _snprintf(t, sizeof(t) - 1, "%d %s", s_hubOnline, lab);
+            t[sizeof(t) - 1] = 0;
+            ow = UiText(UI_BOLD, 14, nx, ay + 13, ONLINE_GREEN, t, UI_RIGHT);
+            UiCircle(nx - ow - 9, ay + 13, 3.5f, ONLINE_GREEN);
+        }
+    }
+}
+
+// ---- The hub's home (proto_hub_colores_launch, 12-24): the lobby big in the middle over its room's box art, three tiles
+// each side in LAIKA Launch's colours - Create a room, Social, Profile on the left; Most played, Community, Donate on the
+// right. A tile: its gradient, its name and a line under it at its foot; the one picked in a white frame. ----
+enum { HH_CREATE = 0, HH_SOCIAL, HH_PROFILE, HH_LOBBY, HH_TOP, HH_COMM, HH_DONATE };
+static void hub_home_tile(float x, float y, float w, float h, D3DCOLOR top, D3DCOLOR bottom, const char *name, const char *sub, int picked,
+                          int subLines)
+{
+    char fit[160];
+    UiRoundRect(x, y, w, h, 0, top, bottom);
+    UiTextFit(UI_BOLD, 19, w - 28, name, fit, sizeof(fit));
+    UiText(UI_BOLD, 19, x + 14, y + h - (subLines > 1 ? 56 : 40), UI_COL_TEXT, fit, UI_LEFT);
+    if (subLines > 1) paragraph(UI_REGULAR, 13, x + 14, y + h - 42, w - 28, subLines, HH_SOFT, sub);   // (cut off on one line)
+    else
+    {
+        UiTextFit(UI_REGULAR, 13, w - 28, sub, fit, sizeof(fit));
+        UiText(UI_REGULAR, 13, x + 14, y + h - 17, HH_SOFT, fit, UI_LEFT);
+    }
+    if (picked) UiRoundRing(x - 4, y - 4, w + 8, h + 8, 0, 4.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+
+static void hub_home_icon(int icon, float cx, float cy, float scale, D3DCOLOR col)
+{
+    UiSetScale(cx, cy, scale);
+    menu_icon(icon, cx, cy, col);
+    UiSetScale(0, 0, 1.0f);
+}
+
+// A heading of the lobby's tile: its small icon, then its words in capitals.
+static void hub_home_heading(int icon, float x, float cy, int label)
+{
+    char t[96];
+    hub_home_icon(icon, x + 8, cy, 0.55f, HH_SOFT);
+    x360_case(Tr(label), t, (int)sizeof(t), 1);
+    UiText(UI_BOLD, 12, x + 22, cy, HH_SOFT, t, UI_LEFT);
+}
+
+// ---- The lobby tile's globe (proto_globo_viaje, 12-25) ----
+// A globe of dots (the land from Natural Earth, xb_globe.h) turning in the hub's big tile, behind its words: every player
+// online a dot in their country with their name, a line from it to LAIKA Server (LAIKA's home, Hermosillo); one player
+// after another (3 s each) the globe turns to them and they fly along their line to LAIKA Server, the globe following
+// them, a burst as they land. Two places for it, one picked each time the hub opens: big, rising from the tile's
+// bottom right corner, or whole on its right half.
+#include "xb_globe.h"
+static float s_globeXyz[GLOBE_DOTS][3];
+static int s_globeReady, s_globeStyle;
+
+static void globe_init(void)
+{
+    int i;
+    if (s_globeReady) return;
+    for (i = 0; i < GLOBE_DOTS; i++)
+    {
+        // (its longitude as gen_globe.py's: the spiral's angle less half a turn - without it the land showed on the
+        // world's other side)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / GLOBE_DOTS, rr = sqrtf(1.0f - y * y), a = fmodf(i * 2.39996323f, 6.2831853f) - 3.14159265f;
+        s_globeXyz[i][0] = rr * sinf(a);
+        s_globeXyz[i][1] = y;
+        s_globeXyz[i][2] = rr * cosf(a);
+    }
+    s_globeReady = 1;
+}
+
+static void globe_vec(float lon, float lat, float *v)
+{
+    const float la = lat * 0.0174533f, lo = lon * 0.0174533f;
+    v[0] = cosf(la) * sinf(lo);
+    v[1] = sinf(la);
+    v[2] = cosf(la) * cosf(lo);
+}
+
+// v turned by `rot` degrees round the up axis, then tipped by `tilt` radians towards the viewer.
+static void globe_turn(const float *v, float rc, float rs, float tc, float ts, float *o)
+{
+    const float x = v[0] * rc + v[2] * rs, z = -v[0] * rs + v[2] * rc;
+    o[0] = x;
+    o[1] = v[1] * tc - z * ts;
+    o[2] = v[1] * ts + z * tc;
+}
+
+// Between a and b (unit vectors), `u` of the way along the great circle.
+static void globe_slerp(const float *a, const float *b, float u, float *o)
+{
+    float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2], om, s, s0, s1;
+    d = d > 1 ? 1 : d < -1 ? -1 : d;
+    om = acosf(d);
+    s = sinf(om);
+    if (s < 1e-4f) { o[0] = a[0]; o[1] = a[1]; o[2] = a[2]; return; }
+    s0 = sinf((1 - u) * om) / s;
+    s1 = sinf(u * om) / s;
+    o[0] = s0 * a[0] + s1 * b[0];
+    o[1] = s0 * a[1] + s1 * b[1];
+    o[2] = s0 * a[2] + s1 * b[2];
+}
+
+static float globe_ease(float u) { u = u < 0 ? 0 : u > 1 ? 1 : u; return u * u * (3 - 2 * u); }
+
+// A name in a dark pill with its colour's edge, centred at x, y.
+static void globe_pill(float x, float y, const char *name, D3DCOLOR col, float a)
+{
+    const float w = UiTextWidth(UI_BOLD, 11, name) + 14;
+    UiRoundRect(x - w * 0.5f, y - 9, w, 18, 9, UiAlpha(D3DCOLOR_ARGB(255, 14, 18, 30), 0.86f * a), UiAlpha(D3DCOLOR_ARGB(255, 14, 18, 30), 0.86f * a));
+    UiRoundRing(x - w * 0.5f, y - 9, w, 18, 9, 1.0f, UiAlpha(col, a));
+    UiText(UI_BOLD, 11, x, y, UiAlpha(D3DCOLOR_ARGB(255, 240, 244, 250), a), name, UI_CENTER);
+}
+
+// The globe at cx, cy (radius R) with the players online of `users`; clipped to the tile by the caller.
+// `tilt`: how far below the place it follows the middle of its face is (radians; 0: that place in the middle) - the
+// corner's globe, only its top seen, keeps the place high in it. It turns to that place's longitude and tips to its
+// latitude (12-25: it only turned, Argentina never came up in the corner's).
+static void globe_draw(float cx, float cy, float R, const std::vector<OnlineUser> &users, float tilt)
+{
+    static const D3DCOLOR n64[4] = { D3DCOLOR_ARGB(255, 230, 40, 40), D3DCOLOR_ARGB(255, 250, 200, 30), D3DCOLOR_ARGB(255, 40, 180, 70), D3DCOLOR_ARGB(255, 40, 120, 230) };
+    const float now = UiTime(), seg = 3.0f;
+    float home[3], hv[3], rot, fly = -1, lt = 0, rc, rs, tc, ts, flat = GLOBE_HOME_LAT * 0.0174533f;
+    int who[32], nw = 0, k, i, featured = -1;
+    float labels[32][4];
+    int nl = 0;
+    globe_init();
+    globe_vec(GLOBE_HOME_LON, GLOBE_HOME_LAT, home);
+    // the players online with a country it knows
+    for (k = 0; k < (int)users.size() && nw < 32; k++)
+    {
+        int c;
+        if (!users[k].online) continue;
+        for (c = 0; c < GLOBE_PLACES && _stricmp(users[k].country, s_globePlaces[c].code); c++) {}
+        if (c < GLOBE_PLACES) who[nw++] = k;
+    }
+    // where it faces: turning to the player of the moment, then following their flight; none online: swaying slowly
+    if (nw)
+    {
+        const int n = (int)(now / seg) % nw, p = (int)(now / seg + nw - 1) % nw;
+        float pv[3], ph[3];
+        (void)p;
+        lt = fmodf(now, seg);
+        featured = n;
+        {
+            const OnlineUser *u = &users[who[n]];
+            int c;
+            for (c = 0; _stricmp(u->country, s_globePlaces[c].code); c++) {}
+            globe_vec(s_globePlaces[c].lon + (float)((u->name[0] * 7 + u->name[1]) % 7 - 3) * 1.2f, s_globePlaces[c].lat, pv);
+            if (lt < 0.7f)
+            {
+                float d = (-s_globePlaces[c].lon) - (-GLOBE_HOME_LON);
+                d = fmodf(d + 540.0f, 360.0f) - 180.0f;
+                rot = -GLOBE_HOME_LON + d * globe_ease(lt / 0.7f);
+                flat = (GLOBE_HOME_LAT + (s_globePlaces[c].lat - GLOBE_HOME_LAT) * globe_ease(lt / 0.7f)) * 0.0174533f;
+                fly = 0;
+            }
+            else if (lt < 2.5f)
+            {
+                fly = globe_ease((lt - 0.7f) / 1.8f);
+                globe_slerp(pv, home, fly, ph);
+                rot = -atan2f(ph[0], ph[2]) * 57.29578f;
+                flat = asinf(ph[1] > 1 ? 1 : ph[1] < -1 ? -1 : ph[1]);
+            }
+            else { fly = 1; rot = -GLOBE_HOME_LON; }
+        }
+    }
+    else rot = -GLOBE_HOME_LON + 20.0f * sinf(now * 0.3f);
+    tilt += flat;
+    tc = cosf(tilt);
+    ts = sinf(tilt);
+    rc = cosf(rot * 0.0174533f);
+    rs = sinf(rot * 0.0174533f);
+    globe_turn(home, rc, rs, tc, ts, hv);
+    {
+        // stars round it (12-25): scattered over twice its size, each twinkling at its own pace
+        for (i = 0; i < 90; i++)
+        {
+            const unsigned h = (unsigned)i * 2654435761u;
+            const float sx = cx + ((int)(h % 2000) - 1000) * R * 0.0024f, sy = cy + ((int)((h >> 11) % 2000) - 1000) * R * 0.0024f;
+            const float tw = 0.5f + 0.5f * sinf(now * (0.8f + (h >> 22) % 5 * 0.35f) + i), sz = (h >> 27) % 3 == 0 ? 2.0f : 1.2f;
+            if ((sx - cx) * (sx - cx) + (sy - cy) * (sy - cy) < (R + 10) * (R + 10)) continue;
+            UiRect(sx - sz * 0.5f, sy - sz * 0.5f, sz, sz, D3DCOLOR_ARGB((int)(70 + 150 * tw), 220, 230, 255));
+        }
+    }
+    // the atmosphere, the dark body, the rim
+    UiCircle(cx, cy, R + 14, D3DCOLOR_ARGB(26, 60, 140, 255));
+    UiCircle(cx, cy, R + 7, D3DCOLOR_ARGB(40, 60, 140, 255));
+    UiCircle(cx, cy, R, D3DCOLOR_ARGB(235, 18, 30, 58));
+    // the dots: land bright (brighter where the light falls, upper left), the sea faint
+    for (i = 0; i < GLOBE_DOTS; i++)
+    {
+        const int land = (s_globeLand[i >> 3] >> (i & 7)) & 1;
+        float o[3], light, sx, sy, sz;
+        if (!land && (i % 3)) continue;   // (a third of the sea's dots is enough)
+        globe_turn(s_globeXyz[i], rc, rs, tc, ts, o);
+        if (o[2] <= 0.02f) continue;
+        sx = cx + o[0] * R;
+        sy = cy - o[1] * R;
+        if (land)
+        {
+            light = 0.35f + 0.65f * (-0.5f * o[0] + 0.5f * o[1] + 0.7f * o[2]);
+            light = light < 0.25f ? 0.25f : light > 1 ? 1 : light;
+            sz = 1.0f + 0.9f * o[2];
+            UiRect(sx - sz * 0.5f, sy - sz * 0.5f, sz, sz, D3DCOLOR_ARGB((int)(255 * (0.4f + 0.6f * o[2])), (int)(110 + 120 * light), (int)(170 + 70 * light), 255));
+        }
+        else UiRect(sx - 0.5f, sy - 0.5f, 1.0f, 1.0f, D3DCOLOR_ARGB((int)(80 * o[2]), 60, 90, 150));
+    }
+    // each player's line to LAIKA Server (faint), the one of the moment drawn as they fly (bright), their dots
+    for (k = 0; k < nw; k++)
+    {
+        const OnlineUser *u = &users[who[k]];
+        const D3DCOLOR col = n64[k & 3];
+        const int on = k == featured;
+        float pv[3], prev[3], d, sx, sy, o[3];
+        int c, s, upto;
+        for (c = 0; _stricmp(u->country, s_globePlaces[c].code); c++) {}
+        globe_vec(s_globePlaces[c].lon + (float)((u->name[0] * 7 + u->name[1]) % 7 - 3) * 1.2f, s_globePlaces[c].lat + (float)((u->name[1] * 5 + u->name[0]) % 5 - 2), pv);
+        d = acosf(pv[0] * home[0] + pv[1] * home[1] + pv[2] * home[2]);
+        upto = on ? (int)(fly * 32) + 1 : 32;
+        for (s = 0; s <= upto; s++)
+        {
+            // (the one flying: its line up to exactly where it is - the last point its own, not the step before it, which
+            // shook as the globe followed it in, 12-25)
+            const float u = on && s == upto ? (fly < 1 ? fly : 1.0f) : s / 32.0f;
+            float v[3], lift;
+            globe_slerp(pv, home, u, v);
+            lift = 1.0f + (0.04f + 0.30f * d / 3.14159f) * sinf(3.14159f * u);   // (far ones higher: seen round the horizon)
+            v[0] *= lift; v[1] *= lift; v[2] *= lift;
+            globe_turn(v, rc, rs, tc, ts, o);
+            // (seen unless the sphere hides it: in front, or beyond its edge though behind - the lines lifted over it reach
+            // past the horizon; they were cut as soon as they went round, 12-25)
+            if (s && (o[2] > 0 || o[0] * o[0] + o[1] * o[1] > 1.0f) && (prev[2] > 0 || prev[0] * prev[0] + prev[1] * prev[1] > 1.0f))
+                UiLine(cx + prev[0] * R, cy - prev[1] * R, cx + o[0] * R, cy - o[1] * R, on ? 3.0f : 1.5f, UiAlpha(col, on ? 0.9f : 0.35f));
+            prev[0] = o[0]; prev[1] = o[1]; prev[2] = o[2];
+        }
+        if (on && fly > 0 && fly < 1 && (prev[2] > 0 || prev[0] * prev[0] + prev[1] * prev[1] > 1.0f))
+        {
+            // the player flying: a glowing dot, their name over it
+            UiCircle(cx + prev[0] * R, cy - prev[1] * R, 12, UiAlpha(col, 0.35f));
+            UiCircle(cx + prev[0] * R, cy - prev[1] * R, 5, D3DCOLOR_ARGB(255, 255, 255, 255));
+            globe_pill(cx + prev[0] * R, cy - prev[1] * R - 20, u->name, col, 1.0f);
+        }
+        globe_turn(pv, rc, rs, tc, ts, o);
+        if (o[2] > 0.08f)
+        {
+            const float p = fmodf(now * 0.75f + k * 0.17f, 1.0f);
+            sx = cx + o[0] * R;
+            sy = cy - o[1] * R;
+            UiCircle(sx, sy, 3, col);
+            UiRoundRing(sx - (3 + p * 12), sy - (3 + p * 12), 2 * (3 + p * 12), 2 * (3 + p * 12), 3 + p * 12, 2.0f, UiAlpha(col, (1 - p) * o[2] * 0.8f));
+            if ((on && fly <= 0) || (!on && o[2] > 0.35f))
+            {
+                // its name, unless it would sit on one already shown (players close together)
+                const float w = UiTextWidth(UI_BOLD, 11, u->name) + 14, lx = sx - w * 0.5f, ly = sy - 23;
+                int j, clash = 0;
+                for (j = 0; j < nl && !clash; j++)
+                    clash = lx < labels[j][0] + labels[j][2] && labels[j][0] < lx + w && ly < labels[j][1] + labels[j][3] && labels[j][1] < ly + 18;
+                if (!clash || on)
+                {
+                    globe_pill(sx, sy - 14, u->name, col, on ? 1.0f : 0.6f * o[2]);
+                    if (nl < 32) { labels[nl][0] = lx; labels[nl][1] = ly; labels[nl][2] = w; labels[nl][3] = 18; nl++; }
+                }
+            }
+        }
+    }
+    // LAIKA Server: a white star in a golden ring, beating; a burst as a player lands
+    if (hv[2] > 0)
+    {
+        const float sx = cx + hv[0] * R, sy = cy - hv[1] * R, p = fmodf(now * 1.2f, 1.0f);
+        float xy[20];
+        UiCircle(sx, sy, 15, D3DCOLOR_ARGB(70, 255, 210, 90));
+        if (featured >= 0 && lt > 2.5f)
+        {
+            const float e = (lt - 2.5f) / 0.5f, rr = 10 + e * 40;
+            UiRoundRing(sx - rr, sy - rr, 2 * rr, 2 * rr, rr, 3.0f, D3DCOLOR_ARGB((int)(255 * (1 - e)), 255, 230, 140));
+        }
+        for (k = 0; k < 2; k++)
+        {
+            const float q = fmodf(p + k * 0.5f, 1.0f), rr = 8 + q * 20;
+            UiRoundRing(sx - rr, sy - rr, 2 * rr, 2 * rr, rr, 2.0f, D3DCOLOR_ARGB((int)(220 * (1 - q)), 255, 205, 80));
+        }
+        for (k = 0; k < 10; k++)
+        {
+            const float a = (-90.0f + k * 36.0f) * 0.0174533f, rr = k & 1 ? 3.0f : 7.0f;
+            xy[k * 2] = sx + cosf(a) * rr;
+            xy[k * 2 + 1] = sy + sinf(a) * rr;
+        }
+        for (k = 0; k < 10; k++)
+        {
+            // the star: a triangle from its middle to each pair of its points
+            const float tri[6] = { sx, sy, xy[k * 2], xy[k * 2 + 1], xy[((k + 1) % 10) * 2], xy[((k + 1) % 10) * 2 + 1] };
+            UiSolidTri(tri, D3DCOLOR_ARGB(255, 255, 255, 255));
+        }
+        UiText(UI_BOLD, 11, sx, sy + 18, D3DCOLOR_ARGB(230, 255, 220, 140), "LAIKA Server", UI_CENTER);
+    }
+    UiRoundRing(cx - R, cy - R, 2 * R, 2 * R, R, 2.0f, D3DCOLOR_ARGB(120, 120, 190, 255));
+}
+
+static void hub_home(IDirect3DDevice9 *dev, int hsel, const std::vector<OnlineRoomInfo> &rooms, const std::vector<OnlineUser> &users,
+                     const std::vector<OnlineChatLine> &chat, int pick, const std::vector<OnlineTopGame> &top,
+                     const std::vector<OnlineNews> &news, int socialDot, int *coverLoads)
+{
+    const float X0 = OH_X + 8, Y0 = OH_Y + 50, Y1 = OH_Y + OH_H - 34, G = 12, SW = 238;   // (higher: 12-24)
+    const float CW = OH_W - 16 - 2 * (SW + G), CX = X0 + SW + G, RX = CX + CW + G, TH = (Y1 - Y0 - 2 * G) / 3, CH = Y1 - Y0;
+    const OnlineProfile *me = OnlineMe();
+    const D3DCOLOR white = D3DCOLOR_ARGB(255, 255, 255, 255), chip = D3DCOLOR_ARGB(235, 20, 24, 34);
+    char t[160], fit[160];
+    int k, n;
+    // ---- left ----
+    hub_home_tile(X0, Y0, SW, TH, D3DCOLOR_ARGB(255, 18, 134, 18), D3DCOLOR_ARGB(255, 12, 108, 12), Tr(T_ONLINE_CREATE), Tr(T_ONLINE_ROOMS_FIRST), 0, 2);
+    UiRoundRing(X0 + 14, Y0 + 14, 44, 44, 22, 2.0f, white);
+    UiRect(X0 + 26, Y0 + 35, 20, 2, white);
+    UiRect(X0 + 35, Y0 + 26, 2, 20, white);
+    {
+        // Social: the friends online first (else anybody online), a pink dot when something waits there
+        const float y = Y0 + TH + G;
+        hub_home_tile(X0, y, SW, TH, D3DCOLOR_ARGB(255, 42, 58, 96), D3DCOLOR_ARGB(255, 30, 40, 70), Tr(T_SOC_TITLE), Tr(T_OHUB_SOCIAL_SUB), 0);
+        for (k = 0, n = 0; k < (int)users.size() && n < 3; k++)
+            if (users[k].isFriend == 1 && _stricmp(users[k].name, me->tag)) online_avatar(X0 + 29 + 34 * n++, y + 29, 15, users[k].avatar, users[k].name);
+        for (k = 0; k < (int)users.size() && n < 3; k++)
+            if (users[k].isFriend != 1 && _stricmp(users[k].name, me->tag)) online_avatar(X0 + 29 + 34 * n++, y + 29, 15, users[k].avatar, users[k].name);
+        if (socialDot) UiCircle(X0 + SW - 17, y + 15, 5, D3DCOLOR_ARGB(255, 236, 84, 110));
+    }
+    {
+        const float y = Y0 + 2 * (TH + G);
+        hub_home_tile(X0, y, SW, TH, D3DCOLOR_ARGB(255, 40, 44, 58), D3DCOLOR_ARGB(255, 26, 29, 40), Tr(T_ONLINE_PROFILE), me->tag, 0);
+        online_avatar(X0 + 36, y + 36, 22, me->avatar, me->tag);
+    }
+    // ---- the middle: into the lobby, over the box art of the room it shows (else plain) ----
+    {
+        const OnlineRoomInfo *rm = rooms.empty() ? NULL : &rooms[pick >= 0 ? pick : 0];
+        int cw = 0, chh = 0, shown = 0;
+        IDirect3DTexture9 *cover = rm ? room_cover(dev, rm->art, coverLoads, &cw, &chh) : NULL;
+        float yy = Y0 + 24, ca;
+        static IDirect3DTexture9 *s_coverWas;
+        static float s_coverAt;
+        // (12-25: the box art fading in over the globe once it is there - it came in at once)
+        if (cover != s_coverWas) { s_coverWas = cover; s_coverAt = UiTime(); }
+        ca = cover ? wiz_ease((UiTime() - s_coverAt) / 0.6f) : 0.0f;
+        if (cover)
+        {
+            // A box art's thumbnail stretched over the whole tile showed its squares (user 12-24): nine copies a little
+            // apart, the k-th at 1/(k+1) over the ones before (their average) - a blur of it, its colours without the squares.
+            static const float off[9][2] = { { 0, 0 }, { -1, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+            const float spread = CW / (float)(cw > 0 ? cw : 64) * 1.2f;
+            // (each copy reaching past the tile by more than its offset: no copy's own edge - the box's border, yellow on
+            // Smash Remix's - ends inside it as a line; the clip a pixel in, the shade a pixel out)
+            UiRoundRect(CX, Y0, CW, CH, 0, D3DCOLOR_ARGB(255, 20, 22, 32), D3DCOLOR_ARGB(255, 20, 22, 32));
+            UiClip(CX + 1, Y0 + 1, CW - 2, CH - 2);
+            for (k = 0; k < 9; k++)
+                UiImageFill(cover, CX - 2 * spread + off[k][0] * spread, Y0 - 2 * spread + off[k][1] * spread, CW + 4 * spread, CH + 4 * spread, 0,
+                            (float)cw, (float)chh, D3DCOLOR_ARGB((int)(255.0f / (k + 1) * ca), 255, 255, 255));
+            UiClip(0, 0, 0, 0);   // (everywhere again)
+        }
+        else UiRoundRect(CX, Y0, CW, CH, 0, D3DCOLOR_ARGB(255, 34, 38, 52), D3DCOLOR_ARGB(255, 20, 22, 32));
+        UiRoundRect(CX - 1, Y0 - 1, CW + 2, CH + 2, 0, D3DCOLOR_ARGB((int)(170 * ca), 8, 10, 16), D3DCOLOR_ARGB((int)(245 * ca), 8, 10, 16));
+        // the globe behind its words (12-25): big from the bottom right corner, or whole on the right half
+        UiClip(CX + 1, Y0 + 1, CW - 2, CH - 2);
+        if (s_globeStyle) globe_draw(CX + CW - 165, Y0 + CH * 0.5f + 40, 150, users, 0.0f);
+        else globe_draw(CX + CW - 150, Y1 + 40, 250, users, -0.62f);
+        UiClip(0, 0, 0, 0);
+        hub_home_heading(UI_ICON_LAYOUT, CX + 20, yy, T_ONLINE_T_ROOMS);
+        if (rm)
+        {
+            UiRoundRect(CX + 20, yy + 16, CW - 40, 84, 0, chip, chip);
+            online_box(cover, cw, chh, CX + 28, yy + 24, 92, 68, 4);
+            online_room_head(rm, CX + 134, yy + 38, CW - 174, 19, UI_COL_TEXT);
+            online_game_line(CX + 134, yy + 62, CW - 174, 14, NULL, rm->game, UI_COL_TEXT2);
+            online_slots(CX + 134, yy + 84, rm->players, rm->max);
+            if (rooms.size() > 1)
+            {
+                _snprintf(t, sizeof(t) - 1, "+%d", (int)rooms.size() - 1);
+                t[sizeof(t) - 1] = 0;
+                UiText(UI_BOLD, 15, CX + CW - 32, yy + 84, HH_SOFT, t, UI_RIGHT);
+            }
+        }
+        else
+        {
+            UiText(UI_BOLD, 19, CX + 20, yy + 38, UI_COL_TEXT, Tr(T_ONLINE_ROOMS_NONE), UI_LEFT);
+            UiTextFit(UI_REGULAR, 14, CW - 40, Tr(T_ONLINE_ROOMS_NONE_SUB), fit, sizeof(fit));
+            UiText(UI_REGULAR, 14, CX + 20, yy + 62, UI_COL_TEXT2, fit, UI_LEFT);
+        }
+        yy += 122;
+        for (k = 0; k < (int)users.size() && shown < 2; k++)
+        {
+            // who plays on their own: two chips (their avatar, the game with its mark)
+            const float xx = CX + 20 + shown * 200;
+            if (!users[k].status[0]) continue;
+            if (!shown) hub_home_heading(UI_ICON_CONTROLS, CX + 20, yy, T_ONLINE_PLAYING_NOW);
+            UiRoundRect(xx, yy + 16, 190, 30, 15, chip, chip);
+            online_avatar(xx + 16, yy + 31, 11, users[k].avatar, users[k].name);
+            online_game_line(xx + 34, yy + 31, 146, 13, NULL, users[k].status, UI_COL_TEXT, users[k].plat);
+            shown++;
+        }
+        if (shown) yy += 66;
+        if (!chat.empty() && yy + 80 < Y1 - 80)
+        {
+            // the general chat's last two lines
+            hub_home_heading(UI_ICON_CHAT, CX + 20, yy, T_ONLINE_GENERAL);
+            for (k = chat.size() > 2 ? (int)chat.size() - 2 : 0, n = 0; k < (int)chat.size(); k++, n++)
+            {
+                const float cy = yy + 24 + n * 28;
+                float nw;
+                online_avatar(CX + 31, cy, 11, chat[k].avatar, chat[k].tag);
+                nw = UiText(UI_BOLD, 13, CX + 50, cy, UI_COL_TEXT, chat[k].tag, UI_LEFT);
+                RichText(UI_REGULAR, 13, CX + 58 + nw, cy, CW - 90 - nw, 1, HH_SOFT, chat[k].text.c_str(), 1, NULL);   // (its emojis drawn: "@e03" showed, 12-24)
+            }
+        }
+        {
+            // its name, an arrow after it
+            const float lw = UiText(UI_REGULAR, 32, CX + 20, Y1 - 58, UI_COL_TEXT, Tr(T_OHUB_HOME_LOBBY), UI_LEFT), ax = CX + 20 + lw + 22, ay = Y1 - 56;
+            UiLine(ax, ay, ax + 26, ay, 3.0f, UI_COL_TEXT);
+            UiLine(ax + 16, ay - 10, ax + 27, ay, 3.0f, UI_COL_TEXT);
+            UiLine(ax + 16, ay + 10, ax + 27, ay, 3.0f, UI_COL_TEXT);
+        }
+        UiTextFit(UI_REGULAR, 14, CW - 40, Tr(T_OHUB_HOME_LOBBY_SUB), fit, sizeof(fit));
+        UiText(UI_REGULAR, 14, CX + 20, Y1 - 22, HH_SOFT, fit, UI_LEFT);
+    }
+    // ---- right ----
+    {
+        // Most played: the week's first with its box
+        char key[16];
+        int cw = 0, chh = 0;
+        IDirect3DTexture9 *cover = !top.empty() && ArtKeyFromCode(top[0].game.c_str(), top[0].code.c_str(), key) ? room_cover(dev, key, coverLoads, &cw, &chh) : NULL;
+        if (!top.empty()) _snprintf(t, sizeof(t) - 1, "#1  %s", top[0].game.c_str());
+        else _snprintf(t, sizeof(t) - 1, "%s", Tr(T_TOP_MENU_SUB));
+        t[sizeof(t) - 1] = 0;
+        hub_home_tile(RX, Y0, SW, TH, D3DCOLOR_ARGB(255, 40, 44, 58), D3DCOLOR_ARGB(255, 26, 29, 40), Tr(T_TOP_MENU), t, 0);
+        if (cover) online_box(cover, cw, chh, RX + SW - 90, Y0 + 12, 76, 57, 4);
+        hub_home_icon(UI_ICON_TROPHY, RX + 34, Y0 + 34, 1.4f, UI_COL_TEXT);
+    }
+    {
+        // Community: the last news' title on top
+        const float y = Y0 + TH + G;
+        hub_home_tile(RX, y, SW, TH, D3DCOLOR_ARGB(255, 24, 84, 96), D3DCOLOR_ARGB(255, 16, 60, 72), Tr(T_ONLINE_M_COMMUNITY), Tr(T_ONLINE_M_COMMUNITY_SUB), 0);
+        hub_home_icon(UI_ICON_GLOBE, RX + 34, y + 34, 1.4f, UI_COL_TEXT);
+        if (!news.empty())
+        {
+            // the last news beside the globe: its date, its title
+            UiText(UI_BOLD, 11, RX + 62, y + 22, D3DCOLOR_ARGB(255, 170, 220, 228), news[0].date.c_str(), UI_LEFT);
+            UiTextFit(UI_BOLD, 13, SW - 76, news[0].title.c_str(), fit, sizeof(fit));
+            UiText(UI_BOLD, 13, RX + 62, y + 40, UI_COL_TEXT, fit, UI_LEFT);
+        }
+    }
+    {
+        // Donate: its heart
+        const float y = Y0 + 2 * (TH + G);
+        hub_home_tile(RX, y, SW, TH, D3DCOLOR_ARGB(255, 92, 40, 78), D3DCOLOR_ARGB(255, 66, 28, 58), Tr(T_DONATE_TAB), Tr(T_OHUB_DONATE_SUB), 0);
+        hub_home_icon(UI_ICON_HEART, RX + 34, y + 34, 1.4f, UI_COL_TEXT);
+    }
+    {
+        // the white frame gliding to the tile picked
+        static UiAnim frame[4];
+        const float fx = hsel == HH_LOBBY ? CX : hsel < HH_LOBBY ? X0 : RX, fw = hsel == HH_LOBBY ? CW : SW;
+        const int row = hsel == HH_LOBBY ? 0 : hsel < HH_LOBBY ? hsel - HH_CREATE : hsel - HH_TOP;
+        glide_frame(frame, fx, Y0 + row * (TH + G), fw, hsel == HH_LOBBY ? CH : TH, hsel == HH_LOBBY);
     }
 }
 
@@ -20084,17 +21861,22 @@ static void social_ago(int secs, char *out, size_t size)
 }
 
 // A card of the social screens: faint, its border; the one with the controller in the blue.
+static int s_socListFocus = 1;   // Social's list has the controller (else its section tiles: the list's frame not drawn)
 static void social_card(float x, float y, float w, float h, int picked)
 {
-    UiRoundRect(x, y, w, h, 14, D3DCOLOR_ARGB(14, 255, 255, 255), D3DCOLOR_ARGB(14, 255, 255, 255));
-    UiRoundRing(x, y, w, h, 14, picked ? 2.0f : 1.0f, picked ? SOCIAL_BLUE : D3DCOLOR_ARGB(30, 255, 255, 255));
+    // (12-24, as LAIKA Launch's tiles: a slate gradient, square; the picked one lighter, in a white frame)
+    UiRoundRect(x, y, w, h, 0, picked ? D3DCOLOR_ARGB(255, 46, 52, 68) : D3DCOLOR_ARGB(255, 34, 38, 52),
+                picked ? D3DCOLOR_ARGB(255, 34, 38, 52) : D3DCOLOR_ARGB(255, 24, 27, 37));   // (opaque: the backdrop's lights not through it)
+    if (picked && s_socListFocus) UiRoundRing(x - 3, y - 3, w + 6, h + 6, 0, 3.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+    else UiRoundRing(x, y, w, h, 0, 1.0f, D3DCOLOR_ARGB(255, 110, 118, 140));   // (its fine border all round)
 }
 
 // The row picked in a social list: a lighter band and a blue bar on its left.
 static void social_pick(float x, float y, float w, float h)
 {
-    UiRoundRect(x, y, w, h, 10, D3DCOLOR_ARGB(26, 255, 255, 255), D3DCOLOR_ARGB(26, 255, 255, 255));
-    UiRoundRect(x, y + h * 0.25f, 3, h * 0.5f, 1.5f, SOCIAL_BLUE, SOCIAL_BLUE);
+    // (12-24: a lighter band in a white frame, as the home's tiles)
+    UiRoundRect(x, y, w, h, 0, D3DCOLOR_ARGB(255, 52, 58, 76), D3DCOLOR_ARGB(255, 46, 52, 68));
+    if (s_socListFocus) UiRoundRing(x, y, w, h, 0, 2.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
 }
 
 // A small round count (unread messages, requests) centred on (cx, cy).
@@ -20143,6 +21925,8 @@ static int online_social(IDirect3DDevice9 *dev, int section, int *tabMove)
     std::string pickedName;
     DWORD pickedAt = 0;
     int filter = 0, trig = 3, k, asking[3] = { 0, 0, 0 };   // asking: each players' list read again once per visit
+    int focus = 0, fresh = 0;   // the controller on the section tiles (0) or in the list (1); a section just changed
+    const float openAt = UiTime();   // (its way in: as the hub's pages, from the right fading in)
     int sel[SO_COUNT] = { 0, 0, 0 }, top[SO_COUNT] = { 0, 0, 0 };
     UiInput in;
     if (section < 0 || section >= SO_COUNT) section = SO_INBOX;
@@ -20153,8 +21937,9 @@ static int online_social(IDirect3DDevice9 *dev, int section, int *tabMove)
     hub_input_init(&in);
     for (;;)
     {
-        const float x = OH_X, y = OH_Y, w = OH_W, h = OH_H, pad = 22;
-        const float px = x + pad, pw = w - 2 * pad, py = y + 96 + 40, bottom = y + h - 16;   // (its sections over the lists)
+        const float x = OH_X, y = OH_Y, w = OH_W, h = OH_H;
+        // (12-24, proto_social A: its three sections as tiles on the left, as the home's side; the lists right of them)
+        const float sx = x + 8, sw = 238, px = sx + sw + 16, pw = x + w - 8 - px, py = 104, bottom = y + h - 24;   // (no corner: taller)
         std::vector<int> shown;   // the inbox's conversations shown (the filter), the players' rows
         WORD down;
         int n, coverLoads = 1;
@@ -20203,15 +21988,21 @@ static int online_social(IDirect3DDevice9 *dev, int section, int *tabMove)
             *tabMove = (down & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : -1;
             return 0;
         }
-        if (down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
+        if (!focus)
         {
-            // Left / right: the section beside; past the ends, the hub's tab beside.
-            const int dir = (down & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1;
-            xb_audio_ui_sound(XB_SFX_TAB);
-            if (section + dir < 0 || section + dir >= SO_COUNT) { *tabMove = dir; return 0; }
-            section += dir;
-            continue;
+            // The section tiles (12-24, one under another): up / down the section, right or A into its list.
+            if (down & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN))
+            {
+                section = (section + ((down & XINPUT_GAMEPAD_DPAD_DOWN) ? 1 : SO_COUNT - 1)) % SO_COUNT;
+                fresh = 1;
+                xb_audio_ui_sound(XB_SFX_MOVE);
+                continue;   // (its rows counted again first: drawn with the section before's count it read past an empty list, 12-24)
+            }
+            if (down & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_A)) { focus = 1; xb_audio_ui_sound(XB_SFX_SELECT); }
+            down &= ~(WORD)(XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT |
+                            XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_Y | XINPUT_GAMEPAD_START);
         }
+        else if (down & XINPUT_GAMEPAD_DPAD_LEFT) { focus = 0; xb_audio_ui_sound(XB_SFX_MOVE); down = 0; }   // the list: left back to the tiles
         {
             // LT / RT: the inbox's filter (all, not read), the players' list (friends, online, ranking).
             const int pressed = exp_triggers(&trig);
@@ -20282,7 +22073,10 @@ static int online_social(IDirect3DDevice9 *dev, int section, int *tabMove)
         {
             // The one picked: read a moment after it stays picked (the inbox's conversation, the player's profile).
             const std::string now = section == SO_INBOX && n ? convs[shown[sel[SO_INBOX]]].who.name : section == SO_PLAYERS && n ? people[sel[SO_PLAYERS]].name : "";
-            if (now != pickedName) { pickedName = now; pickedAt = GetTickCount(); }
+            if (now != pickedName) { pickedName = now; pickedAt = GetTickCount() - (fresh ? 400 : 0); }   // (a section just shown: at once)
+            fresh = 0;
+            if (section != SO_PLAYERS && !people.empty() && sel[SO_PLAYERS] < (int)people.size() && !pvStats.count(people[sel[SO_PLAYERS]].name))
+                soc_job_start(SJ_STATS, people[sel[SO_PLAYERS]].name, 0);   // (the players' one picked read ahead: no wait going there)
             if (!now.empty() && GetTickCount() - pickedAt > 400)
             {
                 if (section == SO_INBOX && previewOf != now && soc_job_start(SJ_CONV, now.c_str(), 0))
@@ -20295,33 +22089,44 @@ static int online_social(IDirect3DDevice9 *dev, int section, int *tabMove)
         }
         dev->Clear(0, NULL, D3DCLEAR_TARGET, UI_COL_BG_BOTTOM, 1.0f, 0);
         online_begin(dev, "online_hub");   // (the hub's tabs: one screen, no entrance between them)
+        s_socListFocus = focus;
         hub_chrome(OH_SOCIAL, OnlineUnread("") || !asked.empty());
         {
-            // The sections, centred under the tabs: their counts (not read, asked of you), a blue bar under the one picked.
-            float tw[SO_COUNT], total = 0, tx;
+            const float pt = (UiTime() - openAt) / 0.28f, pe = ease_out(pt < 0 ? 0 : pt > 1 ? 1 : pt);
+            UiSetShift(36.0f * (1 - pe), 0, pe);
+        }
+        {
+            // The sections: a tile each (the inbox night blue, the requests lilac, the players slate), its symbol, its name,
+            // its count in a round badge (not read, asked of you); the one shown in the white frame. Left / right still
+            // go from one to another.
+            static const D3DCOLOR secTop[SO_COUNT] = { D3DCOLOR_ARGB(255, 42, 58, 96), D3DCOLOR_ARGB(255, 124, 92, 230), D3DCOLOR_ARGB(255, 40, 44, 58) };
+            static const D3DCOLOR secBottom[SO_COUNT] = { D3DCOLOR_ARGB(255, 30, 40, 70), D3DCOLOR_ARGB(255, 92, 64, 190), D3DCOLOR_ARGB(255, 26, 29, 40) };
+            static const int secIcon[SO_COUNT] = { UI_ICON_CHAT, UI_ICON_PERSON, UI_ICON_FRIENDS };
+            const float th = (bottom - py - 2 * 12) / 3;
             int cnt[SO_COUNT] = { 0, 0, 0 };
+            (void)tabX; (void)tabW;
             for (k = 0; k < (int)convs.size(); k++) cnt[SO_INBOX] += convs[k].unread != 0;
             if (!convsHave) cnt[SO_INBOX] = OnlineUnread("") ? 1 : 0;
             cnt[SO_REQ] = (int)asked.size();
             for (k = 0; k < SO_COUNT; k++)
             {
-                tw[k] = UiTextWidth(k == section ? UI_BOLD : UI_REGULAR, 17, Tr(names[k])) + (cnt[k] ? 30 : 0);
-                total += tw[k] + (k ? 56 : 0);
+                const float ty2 = py + k * (th + 12);
+                hub_home_tile(sx, ty2, sw, th, secTop[k], secBottom[k], Tr(names[k]), "", 0);
+                if (k == section && focus) UiRoundRect(sx, ty2 + th - 4, sw, 4, 0, UI_COL_TEXT, UI_COL_TEXT);   // (its list has the controller)
+                hub_home_icon(secIcon[k], sx + 34, ty2 + 34, 1.4f, UI_COL_TEXT);
+                if (cnt[k]) social_count(sx + sw - 22, ty2 + 22, cnt[k], D3DCOLOR_ARGB(255, 236, 84, 110));
             }
-            tx = x + (w - total) * 0.5f;
-            for (k = 0; k < SO_COUNT; k++)
+            if (!focus)
             {
-                const float tw0 = UiText(k == section ? UI_BOLD : UI_REGULAR, 17, tx, py - 24, k == section ? UI_COL_TEXT : UI_COL_TEXT2, Tr(names[k]), UI_LEFT);
-                if (cnt[k]) social_count(tx + tw0 + 18, py - 24, cnt[k], k == SO_REQ ? D3DCOLOR_ARGB(255, 255, 92, 130) : SOCIAL_BLUE);
-                if (k == section) UiRoundRect(anim_step(&tabX, tx, 0), py - 10, anim_step(&tabW, tw[k], 0), 3, 1.5f, SOCIAL_BLUE, SOCIAL_BLUE);
-                tx += tw[k] + 56;
+                static UiAnim frame[4];
+                glide_frame(frame, sx, py + section * (th + 12), sw, th);
             }
         }
         if (section == SO_INBOX)
         {
             // The conversations (the newest first: who, its last message - "You:" on one's own -, when, how many not read),
             // the one picked read on the right.
-            const float lw = 500, rowH = 62, rx = px + lw + 14, rw = px + pw - rx;
+            const float lw = 430, rowH = 62, rx = px + lw + 14, rw = px + pw - rx;   // (430: the section tiles on the left, 12-24)
             const int rows = (int)((bottom - py - 44) / rowH);
             int i;
             char t[200], fit[200], ago[32];
@@ -20477,7 +22282,7 @@ static int online_social(IDirect3DDevice9 *dev, int section, int *tabMove)
         {
             // The players: chips (friends, online, ranking: LT/RT) and the search (START) over one list; the player picked
             // on the right - online, what it plays, hours, place, games, its most played, what can be done.
-            const float lw = 640, rowH = 47, rx = px + lw + 14, rw = px + pw - rx;
+            const float lw = 500, rowH = 47, rx = px + lw + 14, rw = px + pw - rx;   // (500: the section tiles on the left, 12-24)
             int online = 0, i;
             float ry, cx = px + 16;
             char t[96], fit[96];
@@ -20658,7 +22463,9 @@ static int online_social(IDirect3DDevice9 *dev, int section, int *tabMove)
                 social_button(bx, bottom - 30, "Y", Tr(T_SOC_PROFILE), 0);
             }
         }
+        UiSetShift(0, 0, 1.0f);
         UiScreenFooterSmall(Tr(section == SO_INBOX ? T_FOOT_SOC_INBOX : section == SO_REQ ? T_FOOT_SOC_REQ : T_FOOT_SOC_PLAYERS));
+        s_socListFocus = 1;   // (the other screens' cards as before)
         online_end();
         UiPresent(dev);
     }
@@ -20681,7 +22488,8 @@ static void news_fetch_start(const char *lang)
     if (s_newsFetch.state != 0) return;
     strncpy(s_newsFetch.lang, lang, sizeof(s_newsFetch.lang) - 1);
     InterlockedExchange(&s_newsFetch.state, 1);
-    h = CreateThread(NULL, 0, news_fetch, NULL, 0, NULL);
+    h = CreateThread(NULL, 0, news_fetch, NULL, CREATE_SUSPENDED, NULL);
+    if (h) { XSetThreadProcessor(h, 3); ResumeThread(h); }   // (away from the menu's thread: it froze while they read, 12-24)
     if (h) CloseHandle(h);
     else InterlockedExchange(&s_newsFetch.state, 0);
 }
@@ -20726,7 +22534,8 @@ static void hub_qr(const char *const *rows, int n, float qx, float qy, float qs)
 static float hub_give_card(float x, float y, float w, float h, D3DCOLOR col, int mark, const char *name, const char *sub,
                            const char *how, const char *const *qr, int qrRows, const char *link)
 {
-    const float qs = h - 60 - 44, qx = x + 14, qy = y + 60, tx = qx + qs + 14;
+    // (the QR no wider than leaves its words 150 px: the cards taller since 12-24 made it squeeze them)
+    const float room = h - 60 - 44, qs = room < w - 42 - 150 ? room : w - 42 - 150, qx = x + 14, qy = y + 60, tx = qx + qs + 14;
     float size = 15;
     UiRoundRect(x, y, w, h, 16, UiAlpha(col, 0.14f), UiAlpha(col, 0.14f));
     UiRoundRing(x, y, w, h, 16, 1.0f, UiAlpha(col, 0.6f));
@@ -20767,7 +22576,8 @@ static void social_fetch_start(void)
     HANDLE h;
     if (s_socialFetch.state != 0) return;
     InterlockedExchange(&s_socialFetch.state, 1);
-    h = CreateThread(NULL, 0, social_fetch, NULL, 0, NULL);
+    h = CreateThread(NULL, 0, social_fetch, NULL, CREATE_SUSPENDED, NULL);
+    if (h) { XSetThreadProcessor(h, 3); ResumeThread(h); }   // (away from the menu's thread: it froze while they read, 12-24)
     if (h) CloseHandle(h);
     else InterlockedExchange(&s_socialFetch.state, 0);
 }
@@ -20797,10 +22607,13 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
     UiInput in;
     DWORD readAt = 0;
     int sel = 0, k, last = 0;
+    int home = 1, homeSel = HH_LOBBY, homeRow = 1;   // the home (12-24): shown until a tile opens a section; the tile picked
+    int tileSel = 0;   // Play's tile with the controller: 0 Create a room, 1 the one in the middle, 2 the rooms, 3 the players
     // The panel changing tab: the one before goes out to one side and fades while the new one comes in from the other.
     int panelWas = -1, panelDir = 1;
     float panelAt = -10;
     if (!OnlineRegistered() && !online_setup(dev)) return 0;
+    s_globeStyle = (int)(GetTickCount() & 1);   // (the lobby tile's globe: one of its two places each time, 12-25)
     UiInputInit(&in);
     social_fetch_start();   // (the Social tab's count from the start)
     for (;;)
@@ -20812,7 +22625,7 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
         const OnlineProfile *me = OnlineMe();
         WORD down = UiInputPoll(&in);
         int coverLoads = 1;   // rooms' box art read this frame at most (room_cover)
-        const int pick = hub_pick_room(rooms);
+        const int pick = hub_pick_room(rooms, users);
         // The rooms, the players online and the general chat's new messages, read by the online thread
         // (OnlineLobbyWatch: read here, each read held the screen - a stutter every 8 s); again from where
         // it was after another screen.
@@ -20863,7 +22676,7 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
             s_newsFetch.news.clear();
             InterlockedExchange(&s_newsFetch.state, 0);
         }
-        if (!newsHave && sel == OH_COMMUNITY) news_fetch_start(c->lang[0] ? c->lang : "en");
+        if (!newsHave && (home || sel == OH_COMMUNITY)) news_fetch_start(c->lang[0] ? c->lang : "en");   // (the home shows the last one)
         if (s_socialFetch.state == 2)
         {
             if (s_socialFetch.ok) { convs.swap(s_socialFetch.convs); asked.swap(s_socialFetch.asked); }
@@ -20871,6 +22684,79 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
             s_socialFetch.convs.clear();
             s_socialFetch.asked.clear();
             InterlockedExchange(&s_socialFetch.state, 0);
+        }
+        if (home)
+        {
+            // The home (proto_hub_colores_launch): the D-pad moves the white frame (left and right between the middle and a
+            // side, up and down along a side), A opens the tile, X a room of one's own, Y the recommended room (none: the
+            // lobby), B leaves online play. Most played, Community and Donate open their pages in the panel (B back here).
+            int act = -1;
+            if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) { xb_audio_ui_sound(XB_SFX_BACK); OnlineLobbyWatch(0, 0); return 0; }
+            if (down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN))
+            {
+                const int l = (down & XINPUT_GAMEPAD_DPAD_LEFT) != 0, rt = (down & XINPUT_GAMEPAD_DPAD_RIGHT) != 0;
+                const int up = (down & XINPUT_GAMEPAD_DPAD_UP) != 0, dn = (down & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
+                int to = homeSel;
+                if (homeSel == HH_LOBBY) to = l ? HH_CREATE + homeRow : rt ? HH_TOP + homeRow : HH_LOBBY;
+                else if (homeSel < HH_LOBBY) to = rt ? HH_LOBBY : up && homeSel > HH_CREATE ? homeSel - 1 : dn && homeSel < HH_PROFILE ? homeSel + 1 : homeSel;
+                else to = l ? HH_LOBBY : up && homeSel > HH_TOP ? homeSel - 1 : dn && homeSel < HH_DONATE ? homeSel + 1 : homeSel;
+                if (to != homeSel)
+                {
+                    if (homeSel != HH_LOBBY) homeRow = homeSel < HH_LOBBY ? homeSel - HH_CREATE : homeSel - HH_TOP;
+                    homeSel = to;
+                    xb_audio_ui_sound(XB_SFX_MOVE);
+                }
+            }
+            if (down & XINPUT_GAMEPAD_X) act = HH_CREATE;
+            else if (down & XINPUT_GAMEPAD_Y) act = pick >= 0 ? 100 : HH_LOBBY;
+            else if (down & XINPUT_GAMEPAD_A) act = homeSel;
+            if (act >= 0)
+            {
+                std::string file;
+                xb_audio_ui_sound(XB_SFX_SELECT);
+                OnlineLobbyWatch(0, 0);   // (the screens it opens read their own; this one's again after)
+                if (act == HH_CREATE) { if (online_create(dev, &file) && online_lobby(dev, file)) return 1; }
+                else if (act == HH_LOBBY) { if (online_play(dev)) return 1; }
+                else if (act == HH_SOCIAL)
+                {
+                    int move = 0;   // (LB/RB there: back here as B is)
+                    if (online_social(dev, OnlineUnread("") || asked.empty() ? 0 : 1, &move)) return 1;
+                    social_fetch_start();
+                }
+                else if (act == HH_PROFILE) { int move = 0; online_myprofile(dev, &move); }
+                else if (act == 100)
+                {
+                    // the recommended room (with a password: asked for first, as in the lobby)
+                    char pass[ONLINE_ROOM_PASS + 1] = "";
+                    if (!rooms[pick].locked || online_keyboard(dev, rooms[pick].name, Tr(T_ONLINE_PASSWORD_ASK), pass, 1, ONLINE_ROOM_PASS, KBD_NAME))
+                    {
+                        online_busy(dev, Tr(T_ONLINE_QUICK), T_ONLINE_CONNECTING);
+                        if (!OnlineRoomJoin(rooms[pick].code, pass)) online_message(dev, Tr(T_ONLINE_QUICK), online_error_text());
+                        else if (online_lobby(dev, std::string())) return 1;
+                    }
+                }
+                else
+                {
+                    home = 0;
+                    sel = act == HH_TOP ? OH_TOP : act == HH_COMM ? OH_COMMUNITY : OH_DONATE;
+                    panelWas = -1;
+                    panelDir = 1;
+                    panelAt = UiTime();
+                }
+                hub_input_init(&in);
+                readAt = 0;
+                continue;
+            }
+            dev->Clear(0, NULL, D3DCLEAR_TARGET, UI_COL_BG_BOTTOM, 1.0f, 0);
+            online_begin(dev, "online_hub");
+            s_hubOnline = online;
+            s_hubRooms = (int)rooms.size();
+            hub_chrome(-1, 0);
+            hub_home(dev, homeSel, rooms, users, chat, pick, topKept[0], news, OnlineUnread("") || !asked.empty(), &coverLoads);
+            UiScreenFooterSmall(Tr(T_FOOT_OHUB_HOME));
+            online_end();
+            UiPresent(dev);
+            continue;
         }
         if (sel == OH_DONATE)
         {
@@ -20893,12 +22779,23 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
             const int pressed = exp_triggers(&topTrig);
             if (pressed) { topPeriod = (topPeriod + ((pressed & 2) ? 1 : 2)) % 3; xb_audio_ui_sound(XB_SFX_TAB); }
         }
+        if (sel == OH_TOP && !topFocus && (down & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_RIGHT)))
+        {
+            // the period tiles (12-24): up / down one, right the list (as A)
+            if (down & XINPUT_GAMEPAD_DPAD_RIGHT)
+            {
+                if (!top.empty() && topLoaded == topPeriod) { topFocus = 1; topSel = 0; xb_audio_ui_sound(XB_SFX_MOVE); }
+            }
+            else { topPeriod = (topPeriod + ((down & XINPUT_GAMEPAD_DPAD_DOWN) ? 1 : 2)) % 3; xb_audio_ui_sound(XB_SFX_MOVE); }
+            down &= ~(WORD)(XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
+        }
+        if (topFocus && (sel != OH_TOP || topLoaded != topPeriod || top.empty())) topFocus = 0;   // (another period picked: its tiles)
         if (topFocus)
         {
             // Picking in the ranking: up and down a game, A a room with that very ROM (when this console has it), X the
-            // whole ranking, B back to the tabs.
+            // whole ranking, B or left back to the period tiles.
             const int n = (int)top.size();
-            if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) { topFocus = 0; xb_audio_ui_sound(XB_SFX_BACK); down = 0; }
+            if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_DPAD_LEFT)) { topFocus = 0; xb_audio_ui_sound(XB_SFX_BACK); down = 0; }
             if (n && (down & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN)))
             {
                 topSel = (topSel + ((down & XINPUT_GAMEPAD_DPAD_DOWN) ? 1 : n - 1)) % n;
@@ -20948,17 +22845,42 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
             else xb_audio_ui_sound(XB_SFX_ERROR);
             down = 0;
         }
-        if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) { xb_audio_ui_sound(XB_SFX_BACK); OnlineLobbyWatch(0, 0); return 0; }
-        if (down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
+        if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK))
         {
-            // The tab on the left or on the right (round).
+            // a section's page: back to the home (12-24)
+            xb_audio_ui_sound(XB_SFX_BACK);
+            home = 1;
+            hub_input_init(&in);
+            continue;
+        }
+        if (sel == OH_PLAY && (down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN)))
+        {
+            // Play's tiles (proto_online_x360_guia 1): the D-pad goes from one to another (Create a room, the middle, the
+            // rooms over the players); left of the first or right of the last, the tab beside (LB/RB always).
+            const int col = tileSel < 2 ? tileSel : 2;
+            int to = tileSel;
+            if (down & XINPUT_GAMEPAD_DPAD_UP) to = tileSel == 3 ? 2 : tileSel;
+            else if (down & XINPUT_GAMEPAD_DPAD_DOWN) to = tileSel == 2 ? 3 : tileSel;
+            else if (down & XINPUT_GAMEPAD_DPAD_LEFT) to = col == 0 ? -1 : col - 1;
+            else to = col == 2 ? -1 : col == 1 ? 2 : 1;
+            if (to >= 0)
+            {
+                if (to != tileSel) xb_audio_ui_sound(XB_SFX_MOVE);
+                tileSel = to;
+                down &= ~(WORD)(XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
+            }
+            down &= ~(WORD)(XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN);
+        }
+        if (0 && (down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER)))
+        {
+            // The tab on the left or on the right (round) - no tabs since the home (12-24): kept off.
             const int right = (down & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_RIGHT_SHOULDER)) != 0;
             panelWas = sel;
             sel = (sel + (right ? 1 : OH_COUNT - 1)) % OH_COUNT;
             panelDir = right ? 1 : -1;
             panelAt = UiTime();
             xb_audio_ui_sound(XB_SFX_TAB);
-            if (sel == OH_PLAY) OnlineLobbyRefresh();   // (its rooms as they are now)
+            if (sel == OH_PLAY) { OnlineLobbyRefresh(); tileSel = right ? 0 : 2; }   // (its rooms as they are now; coming from the right: its right)
         }
         if (sel == OH_SOCIAL || sel == OH_PROFILE)
         {
@@ -20980,18 +22902,26 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
         }
         if (sel == OH_PLAY && (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_Y)))
         {
-            // Play: A always the lobby (every room, the chat, the players), X a room of one's own, Y the recommended
-            // room (none: the lobby too).
+            // Play: A the tile picked (Create a room; the recommended room, else the lobby; the lobby: every room, the
+            // chat; the players), X a room of one's own, Y the recommended room (none: the lobby).
             std::string file;
+            const int act = (down & XINPUT_GAMEPAD_X) ? 2 : (down & XINPUT_GAMEPAD_Y) ? (pick >= 0 ? 3 : 1)
+                          : tileSel == 0 ? 2 : tileSel == 1 ? (pick >= 0 ? 3 : 1) : tileSel == 2 ? 1 : 4;
             xb_audio_ui_sound(XB_SFX_SELECT);
             OnlineLobbyWatch(0, 0);   // (the screens it opens read their own; this one's again after)
-            if ((down & XINPUT_GAMEPAD_A) || ((down & XINPUT_GAMEPAD_Y) && pick < 0)) { if (online_play(dev)) return 1; }
-            else if (down & XINPUT_GAMEPAD_X) { if (online_create(dev, &file) && online_lobby(dev, file)) return 1; }
+            if (act == 1) { if (online_play(dev)) return 1; }
+            else if (act == 2) { if (online_create(dev, &file) && online_lobby(dev, file)) return 1; }
+            else if (act == 4) { if (online_players(dev, 0, 0)) return 1; }
             else
             {
-                online_busy(dev, Tr(T_ONLINE_QUICK), T_ONLINE_CONNECTING);
-                if (!OnlineRoomJoin(rooms[pick].code, "")) online_message(dev, Tr(T_ONLINE_QUICK), online_error_text());
-                else if (online_lobby(dev, std::string())) return 1;
+                // (a room with a password: asked for first, as in the lobby)
+                char pass[ONLINE_ROOM_PASS + 1] = "";
+                if (!rooms[pick].locked || online_keyboard(dev, rooms[pick].name, Tr(T_ONLINE_PASSWORD_ASK), pass, 1, ONLINE_ROOM_PASS, KBD_NAME))
+                {
+                    online_busy(dev, Tr(T_ONLINE_QUICK), T_ONLINE_CONNECTING);
+                    if (!OnlineRoomJoin(rooms[pick].code, pass)) online_message(dev, Tr(T_ONLINE_QUICK), online_error_text());
+                    else if (online_lobby(dev, std::string())) return 1;
+                }
             }
             UiInputInit(&in);
             readAt = 0;
@@ -21019,92 +22949,144 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
         if (pt < 1) UiSetShift(pass ? panelDir * HUB_PANEL_MOVE * (1 - pe) : -panelDir * HUB_PANEL_MOVE * pe, 0, pass ? pe : 1 - pe);
         if (kind == OH_PLAY)
         {
-            // Play: the recommended room big (its box, name, game, host, places; A joins it), who is online on its right
-            // (the friends, else anybody), the other rooms and the games being played in a row under them, what the
-            // players play on their own, and the general chat's last message.
-            const float heroW = pw * 0.62f, heroH = 228, sideX = px + heroW + 18, sideW = px + pw - sideX;
+            // Play as a channel of the Xbox 360's 2010 dashboard (proto_online_x360_guia 1): tiles - "Create a room" tall
+            // and green (X), the recommended room big in the middle (Y joins it; without one, who is playing now, else no
+            // rooms), the open rooms (A: all of them, the lobby) and who is online (the friends, else anybody) on the
+            // right; under them, as before, the other rooms and the games being played, and what the players play on
+            // their own.
+            const float heroH = 228, gap = 14, cW = pw * 0.2f, hX = px + cW + gap, rX = px + pw * 0.72f, hW = rX - gap - hX;
+            const float rW = px + pw - rX, rH = (heroH - gap) * 0.5f;
             const int ngm = (int)games.size(), age = (int)(OnlineLobbyAgeMs() / 1000);
+            const D3DCOLOR white = UI_COL_TEXT;
             char fit[160], t[96];
             float ly;
-            UiRoundRect(px, py, heroW, heroH, 16, D3DCOLOR_ARGB(18, 255, 255, 255), D3DCOLOR_ARGB(18, 255, 255, 255));
-            UiRoundRing(px, py, heroW, heroH, 16, 1.0f, D3DCOLOR_ARGB(34, 255, 255, 255));
+            {
+                // Create a room: the 360's green, a ring with a plus, its name and a line under it; X in its corner
+                const float cx = px + cW * 0.5f, cy = py + 82;
+                UiRoundRect(px, py, cW, heroH, 4, D3DCOLOR_ARGB(255, 24, 142, 24), D3DCOLOR_ARGB(255, 14, 108, 14));
+                UiRoundRing(cx - 34, cy - 34, 68, 68, 34, 3.0f, white);
+                UiRect(cx - 18, cy - 2.5f, 36, 5, white);
+                UiRect(cx - 2.5f, cy - 18, 5, 36, white);
+                UiCircle(px + cW - 20, py + 20, 11, D3DCOLOR_ARGB(255, 50, 110, 220));
+                UiText(UI_BOLD, 12, px + cW - 20, py + 20, 0xFFFFFFFF, "X", UI_CENTER);
+                UiTextFit(UI_BOLD, 20, cW - 24, Tr(T_ONLINE_CREATE), fit, sizeof(fit));
+                UiText(UI_BOLD, 20, px + 12, py + heroH - 68, white, fit, UI_LEFT);
+                paragraph(UI_REGULAR, 12, px + 12, py + heroH - 44, cW - 24, 2, D3DCOLOR_ARGB(255, 210, 240, 210), Tr(T_ONLINE_ROOMS_FIRST));
+            }
+            UiRoundRect(hX, py, hW, heroH, 4, D3DCOLOR_ARGB(255, 30, 34, 48), D3DCOLOR_ARGB(255, 22, 25, 36));
             if (pick >= 0)
             {
                 const OnlineRoomInfo *rm = &rooms[pick];
-                const float bw = 292, bh = heroH - 24, tx = px + 12 + bw + 22, tr = px + heroW - 18;
+                const float bw = hW * 0.40f, bh = heroH - 24, tx = hX + 12 + bw + 18, tr = hX + hW - 14;
                 const int myMs = OnlineMyMs(), ms = rm->hostMs && myMs ? rm->hostMs + myMs : 0;
                 int cw = 0, chh = 0;
                 IDirect3DTexture9 *cover = room_cover(dev, rm->art, &coverLoads, &cw, &chh);
-                float sx, bx;
-                online_box(cover, cw, chh, px + 12, py + 12, bw, bh, 10);
-                UiText(UI_BOLD, 12, tx, py + 30, UI_COL_ACCENT_HI, Tr(T_OHUB_RECOMMENDED), UI_LEFT);
-                online_room_head(rm, tx, py + 60, tr - tx, 24, UI_COL_TEXT);
-                online_game_line(tx, py + 90, tr - tx, 15, NULL, rm->game, UI_COL_TEXT2);
-                online_avatar(tx + 11, py + 120, 11, rm->avatar, rm->host);
+                float sx;
+                online_box(cover, cw, chh, hX + 12, py + 12, bw, bh, 6);
+                UiText(UI_BOLD, 12, tx, py + 30, rm->locked ? ONLINE_GOLD : UI_COL_ACCENT_HI, Tr(rm->locked ? T_ONLINE_ROOM_LOCKED : T_OHUB_RECOMMENDED), UI_LEFT);
+                online_room_head(rm, tx, py + 60, tr - tx, 22, UI_COL_TEXT);
+                online_game_line(tx, py + 88, tr - tx, 14, NULL, rm->game, UI_COL_TEXT2);
+                online_avatar(tx + 11, py + 116, 11, rm->avatar, rm->host);
                 _snprintf(t, sizeof(t) - 1, "%s  " UI_CH_MIDDOT "  %s", rm->host, Tr(T_OHUB_HOST));
                 t[sizeof(t) - 1] = 0;
                 UiTextFit(UI_BOLD, 13, tr - tx - 30, t, fit, sizeof(fit));
-                UiText(UI_BOLD, 13, tx + 30, py + 120, UI_COL_TEXT2, fit, UI_LEFT);
-                sx = tx + online_slots(tx, py + 150, rm->players, rm->max) + 8;
+                UiText(UI_BOLD, 13, tx + 30, py + 116, UI_COL_TEXT2, fit, UI_LEFT);
+                sx = tx + online_slots(tx, py + 146, rm->players, rm->max) + 8;
                 _snprintf(t, sizeof(t) - 1, Tr(T_OHUB_PLACES), rm->players, rm->max);
                 t[sizeof(t) - 1] = 0;
-                sx += UiText(UI_BOLD, 13, sx, py + 150, UI_COL_TEXT2, t, UI_LEFT) + 14;
-                online_ping_bars(sx, py + 150, 13, ms);
-                bx = tx;
+                sx += UiText(UI_BOLD, 13, sx, py + 146, UI_COL_TEXT2, t, UI_LEFT) + 14;
+                online_ping_bars(sx, py + 146, 13, ms);
                 {
-                    // Y Join: a pill in the accent (A is every room's: the lobby)
-                    const float jw = UiTextWidth(UI_BOLD, 17, Tr(T_ONLINE_JOIN)) + 64;
-                    UiRoundRect(bx, py + 172, jw, 40, 20, UI_COL_ACCENT_HI, UI_COL_ACCENT);
-                    UiCircle(bx + 22, py + 192, 12, D3DCOLOR_ARGB(255, 225, 170, 30));
-                    UiText(UI_BOLD, 13, bx + 22, py + 192, 0xFFFFFFFF, "Y", UI_CENTER);
-                    UiText(UI_BOLD, 17, bx + 42, py + 192, UI_COL_TEXT, Tr(T_ONLINE_JOIN), UI_LEFT);
-                    bx += jw + 16;
+                    // Y Join: a pill in the accent
+                    const float jw = UiTextWidth(UI_BOLD, 16, Tr(T_ONLINE_JOIN)) + 60;
+                    UiRoundRect(tx, py + 172, jw, 38, 19, UI_COL_ACCENT_HI, UI_COL_ACCENT);
+                    UiCircle(tx + 21, py + 191, 11, D3DCOLOR_ARGB(255, 225, 170, 30));
+                    UiText(UI_BOLD, 12, tx + 21, py + 191, 0xFFFFFFFF, "Y", UI_CENTER);
+                    UiText(UI_BOLD, 16, tx + 40, py + 191, UI_COL_TEXT, Tr(T_ONLINE_JOIN), UI_LEFT);
                 }
-                if (bx + 120 < tr) UiFooter(bx, py + 192, Tr(T_OHUB_PLAY_MORE));
             }
             else
             {
-                // None for this console: say so; A every room, X a room of one's own.
-                const float tx = px + 28;
-                const int live = OnlineServerState(NULL, NULL) == ONLINE_SRV_LIVE;
-                hub_icon_tile(UI_ICON_PLAY, tx + 26, py + 64, 52, iconCol[OH_PLAY], 1);
-                // (rooms there, none to go straight into - with a password, full, cable only, a game not here: said so)
-                if (!live && !rooms.empty())
+                // No room to go straight into: who is playing now (the first with a game), else no rooms
+                int j, who = -1;
+                for (j = 0; j < (int)users.size() && who < 0; j++)
+                    if (users[j].status[0]) who = j;
+                if (who >= 0)
                 {
-                    if (rooms.size() == 1) _snprintf(t, sizeof(t) - 1, "%s", Tr(T_ONLINE_ROOMS_C_1));
-                    else _snprintf(t, sizeof(t) - 1, Tr(T_ONLINE_ROOMS_C_N), (int)rooms.size());
-                    t[sizeof(t) - 1] = 0;
+                    const OnlineUser *u = &users[who];
+                    // its game's box on the right when the server knows its art key (u->art) and this console has it
+                    int cw = 0, chh = 0;
+                    IDirect3DTexture9 *cover = u->art[0] ? room_cover(dev, u->art, &coverLoads, &cw, &chh) : NULL;
+                    const float bw = cover ? hW * 0.40f : 0, tw2 = hW - 130 - (cover ? bw + 14 : 0);
+                    if (cover) online_box(cover, cw, chh, hX + hW - bw - 14, py + 14, bw, heroH - 28, 6);
+                    x360_case(Tr(T_ONLINE_PLAYING_NOW), t, (int)sizeof(t), 1);
+                    UiText(UI_BOLD, 12, hX + 24, py + 62, UI_COL_TEXT3, t, UI_LEFT);
+                    online_avatar(hX + 56, py + 114, 32, u->avatar, u->name);
+                    UiTextFit(UI_BOLD, 28, tw2, u->name, fit, sizeof(fit));
+                    UiText(UI_BOLD, 28, hX + 104, py + 100, UI_COL_TEXT, fit, UI_LEFT);
+                    online_game_line(hX + 104, py + 132, tw2, 16, NULL, u->status, UI_COL_TEXT2, u->plat);
+                    UiText(UI_REGULAR, 13, hX + 24, py + heroH - 24, UI_COL_TEXT3, Tr(T_ONLINE_PLAYING_OWN), UI_LEFT);
                 }
-                UiText(UI_BOLD, 24, tx + 74, py + 52, live ? D3DCOLOR_ARGB(255, 255, 190, 70) : UI_COL_TEXT,
-                       live ? Tr(T_SRV_LIVE) : rooms.empty() ? Tr(T_ONLINE_ROOMS_NONE) : t, UI_LEFT);
-                UiTextFit(UI_REGULAR, 15, heroW - 130, Tr(rooms.empty() || live ? T_ONLINE_ROOMS_FIRST : T_OHUB_ROOMS_LOCKED), fit, sizeof(fit));
-                UiText(UI_REGULAR, 15, tx + 74, py + 80, UI_COL_TEXT2, fit, UI_LEFT);
-                UiFooter(tx, py + 170, Tr(T_OHUB_PLAY_NONE));
+                else
+                {
+                    const int live = OnlineServerState(NULL, NULL) == ONLINE_SRV_LIVE;
+                    hub_icon_tile(UI_ICON_PLAY, hX + 44, py + 64, 52, iconCol[OH_PLAY], 1);
+                    if (!live && !rooms.empty())
+                    {
+                        if (rooms.size() == 1) _snprintf(t, sizeof(t) - 1, "%s", Tr(T_ONLINE_ROOMS_C_1));
+                        else _snprintf(t, sizeof(t) - 1, Tr(T_ONLINE_ROOMS_C_N), (int)rooms.size());
+                        t[sizeof(t) - 1] = 0;
+                    }
+                    UiTextFit(UI_BOLD, 22, hW - 110, live ? Tr(T_SRV_LIVE) : rooms.empty() ? Tr(T_ONLINE_ROOMS_NONE) : t, fit, sizeof(fit));
+                    UiText(UI_BOLD, 22, hX + 86, py + 52, live ? D3DCOLOR_ARGB(255, 255, 190, 70) : UI_COL_TEXT, fit, UI_LEFT);
+                    paragraph(UI_REGULAR, 14, hX + 86, py + 80, hW - 104, 2, UI_COL_TEXT2,
+                              Tr(rooms.empty() || live ? T_ONLINE_ROOMS_FIRST : T_OHUB_ROOMS_LOCKED));
+                }
             }
             {
-                // Who is online: the friends (a green dot on those playing), else anybody here.
+                // The open rooms: how many, big; A opens the lobby (all of them)
+                float nw;
+                UiRoundRect(rX, py, rW, rH, 4, D3DCOLOR_ARGB(255, 34, 38, 52), D3DCOLOR_ARGB(255, 26, 29, 40));
+                _snprintf(t, sizeof(t) - 1, "%d", (int)rooms.size());
+                t[sizeof(t) - 1] = 0;
+                nw = UiText(UI_REGULAR, 40, rX + 14, py + 40, UI_COL_TEXT, t, UI_LEFT);
+                x360_case(Tr(T_ONLINE_T_ROOMS), t, (int)sizeof(t), 0);
+                UiTextFit(UI_REGULAR, 14, rW - nw - 34, t, fit, sizeof(fit));
+                UiText(UI_REGULAR, 14, rX + 22 + nw, py + 46, UI_COL_TEXT2, fit, UI_LEFT);
+                UiText(UI_BOLD, 14, rX + 14, py + rH - 16, UI_COL_TEXT, Tr(T_ONLINE_TAB_ROOMS), UI_LEFT);
+                UiCircle(rX + rW - 20, py + rH - 18, 11, D3DCOLOR_ARGB(255, 70, 170, 60));
+                UiText(UI_BOLD, 12, rX + rW - 20, py + rH - 18, 0xFFFFFFFF, "A", UI_CENTER);
+            }
+            {
+                // Who is online: their avatars (the friends first, else anybody here), how many, big
+                const float ty2 = py + rH + gap;
                 int f = 0, j, shownU = 0;
+                float nw;
                 for (j = 0; j < (int)users.size(); j++) f += users[j].isFriend != 0;
-                UiRoundRect(sideX, py, sideW, heroH, 16, D3DCOLOR_ARGB(18, 255, 255, 255), D3DCOLOR_ARGB(18, 255, 255, 255));
-                UiRoundRing(sideX, py, sideW, heroH, 16, 1.0f, D3DCOLOR_ARGB(34, 255, 255, 255));
-                UiText(UI_BOLD, 16, sideX + 18, py + 26, UI_COL_TEXT, Tr(f ? T_OHUB_FRIENDS_ON : T_OHUB_PLAYERS_ON), UI_LEFT);
-                _snprintf(t, sizeof(t), "%d", f ? f : (int)users.size());
-                UiText(UI_BOLD, 14, sideX + sideW - 18, py + 26, UI_COL_TEXT2, t, UI_RIGHT);
-                for (j = 0; j < (int)users.size() && shownU < 4; j++)
+                UiRoundRect(rX, ty2, rW, rH, 4, D3DCOLOR_ARGB(255, 26, 36, 64), D3DCOLOR_ARGB(255, 20, 26, 48));
+                // the count big on the left, the avatars in a row on its right (one line: the tile is short)
+                _snprintf(t, sizeof(t) - 1, "%d", f ? f : (int)users.size());
+                t[sizeof(t) - 1] = 0;
+                nw = UiText(UI_REGULAR, 40, rX + 14, ty2 + 40, UI_COL_TEXT, t, UI_LEFT);
+                UiText(UI_REGULAR, 13, rX + 20 + nw, ty2 + 46, ONLINE_GREEN, Tr(T_HOME_X_ONLINE), UI_LEFT);
                 {
-                    const OnlineUser *u = &users[j];
-                    const float ry = py + 62 + shownU * 42;
-                    if (f && !u->isFriend) continue;
-                    online_avatar(sideX + 34, ry, 15, u->avatar, u->name);
-                    UiCircle(sideX + 45, ry + 11, 5, UI_COL_BG_BOTTOM);
-                    UiCircle(sideX + 45, ry + 11, 3.5f, u->status[0] ? ONLINE_GREEN : UI_COL_ACCENT_HI);
-                    UiTextFit(UI_BOLD, 14, sideW - 80, u->name, fit, sizeof(fit));
-                    UiText(UI_BOLD, 14, sideX + 60, ry - 8, UI_COL_TEXT, fit, UI_LEFT);
-                    if (u->status[0]) online_game_line(sideX + 60, ry + 10, sideW - 78, 12, Tr(T_ONLINE_PLAYING), u->status, UI_COL_TEXT2);
-                    else UiText(UI_REGULAR, 12, sideX + 60, ry + 10, UI_COL_TEXT3, Tr(u->inRoom ? T_ONLINE_ST_ROOM : T_ONLINE_ST_LOBBY), UI_LEFT);
-                    shownU++;
+                    const float ax0 = rX + 28 + nw + UiTextWidth(UI_REGULAR, 13, Tr(T_HOME_X_ONLINE)) + 14;
+                    for (j = 0; j < (int)users.size() && ax0 + shownU * 26 + 13 < rX + rW - 8; j++)
+                    {
+                        const OnlineUser *u = &users[j];
+                        if (f && !u->isFriend) continue;
+                        online_avatar(ax0 + shownU * 26, ty2 + 40, 13, u->avatar, u->name);
+                        shownU++;
+                    }
                 }
-                if (!shownU) UiText(UI_REGULAR, 14, sideX + sideW * 0.5f, py + heroH * 0.5f + 10, UI_COL_TEXT3, Tr(T_ONLINE_EMPTY), UI_CENTER);
+                UiTextFit(UI_BOLD, 14, rW - 28, Tr(f ? T_OHUB_FRIENDS_ON : T_ONLINE_USERS), fit, sizeof(fit));
+                UiText(UI_BOLD, 14, rX + 14, ty2 + rH - 16, UI_COL_TEXT, fit, UI_LEFT);
+            }
+            {
+                // The tile with the controller: a white frame round it, as the 360's (proto_online_x360_guia 1)
+                const float fx = tileSel == 0 ? px : tileSel == 1 ? hX : rX, fw = tileSel == 0 ? cW : tileSel == 1 ? hW : rW;
+                const float fy = tileSel == 3 ? py + rH + gap : py, fh = tileSel >= 2 ? rH : heroH;
+                UiRoundRing(fx - 5, fy - 5, fw + 10, fh + 10, 7, 4.0f, 0xFFFFFFFF);
             }
             {
                 // The row: the other rooms, then the games being played (four cards at most).
@@ -21112,6 +23094,7 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                 int slot = 0;
                 char hd[64];
                 ly = py + heroH + 22;
+                if (rooms.size() <= (pick >= 0 ? 1u : 0u) && !ngm) goto noRoomRow;   // nothing more than the tiles say
                 _snprintf(hd, sizeof(hd) - 1, "%s  %d", Tr(T_ONLINE_T_ROOMS), (int)rooms.size());
                 hd[sizeof(hd) - 1] = 0;
                 UiText(UI_BOLD, 13, px, ly, UI_COL_TEXT3, hd, UI_LEFT);
@@ -21122,6 +23105,7 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                     hub_live_tile(dev, &games[k], px + slot++ * (cw4 + 12), ly + 16, cw4, games[k].seconds + age, &coverLoads);
                 if (!slot) UiText(UI_REGULAR, 14, px, ly + 44, UI_COL_TEXT3, Tr(T_ONLINE_NO_GAMES), UI_LEFT);
                 ly += 16 + 64 + 26;
+            noRoomRow:;
             }
             {
                 // Playing now on their own: the players whose game is not one of a room's, by game (how many, their avatars).
@@ -21154,9 +23138,11 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                     char title[96], ver[24];
                     const int avs = own[p2].second.size() < 3 ? (int)own[p2].second.size() : 3;
                     float tw, chw;
+                    const int mark = game_mark_of(own[p2].first.c_str(), users[own[p2].second[0]].plat);
+                    const float mw = 18 + 6;   // (its mark before the name)
                     version_split(own[p2].first.c_str(), title, sizeof(title), ver, sizeof(ver));
                     UiTextFit(UI_BOLD, 13, 190, title, fit, sizeof(fit));
-                    tw = UiTextWidth(UI_BOLD, 13, fit);
+                    tw = UiTextWidth(UI_BOLD, 13, fit) + mw;
                     chw = 14 + tw + 8 + avs * 16 + 8;
                     if (cx + chw > px + pw - 52 && p2 + 1 < own.size())
                     {
@@ -21169,7 +23155,8 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                     }
                     UiRoundRect(cx, ly + 16, chw, 32, 16, D3DCOLOR_ARGB(16, 255, 255, 255), D3DCOLOR_ARGB(16, 255, 255, 255));
                     UiRoundRing(cx, ly + 16, chw, 32, 16, 1.0f, D3DCOLOR_ARGB(30, 255, 255, 255));
-                    UiText(UI_BOLD, 13, cx + 14, ly + 32, UI_COL_TEXT, fit, UI_LEFT);
+                    game_mark_draw(mark, cx + 12, ly + 32, 18);
+                    UiText(UI_BOLD, 13, cx + 14 + mw, ly + 32, UI_COL_TEXT, fit, UI_LEFT);
                     for (j2 = 0; j2 < avs; j2++)
                     {
                         const OnlineUser *u = &users[own[p2].second[j2]];
@@ -21193,50 +23180,77 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
         }
         else if (kind == OH_TOP)
         {
-            // Most played (3.6): the most played games online and their ROM versions - place, box art, name, its version
-            // (a hack's number, an original's region), hack, whether this console has that very ROM, hours, players, up or
-            // down since the week before; LT/RT the period, A picks one (then A a room with it), X the whole ranking.
+            // Most played (3.6; as a list like Social since 12-24, proto_lo_mas_jugado_lista): the periods as three tiles on
+            // the left (the week gold, the month and all time slate; the one shown with a white line at its foot), the
+            // ranking in a card on the right - place (gold, silver, bronze, then grey), box art, name, whether this console
+            // has that very ROM, its version (a hack's number, an original's region), hack, hours, players, up or down since
+            // the week before. The white frame glides between the tiles and the rows.
             static const D3DCOLOR medal[3] = { D3DCOLOR_ARGB(255, 255, 196, 70), D3DCOLOR_ARGB(255, 200, 208, 222), D3DCOLOR_ARGB(255, 215, 140, 80) };
-            const float rowStep = 58, rowH = 52;
-            float ppx = px + pw;
+            static const D3DCOLOR perTop[3] = { D3DCOLOR_ARGB(255, 160, 118, 22), D3DCOLOR_ARGB(255, 40, 44, 58), D3DCOLOR_ARGB(255, 40, 44, 58) };
+            static const D3DCOLOR perBottom[3] = { D3DCOLOR_ARGB(255, 112, 80, 12), D3DCOLOR_ARGB(255, 26, 29, 40), D3DCOLOR_ARGB(255, 26, 29, 40) };
+            static const int perIcon[3] = { UI_ICON_LAYOUT, UI_ICON_TROPHY, UI_ICON_GLOBE }, perSub[3] = { T_TOP_WEEK_SUB, T_TOP_MONTH_SUB, T_TOP_ALL_SUB };
+            static UiAnim frame[4];
+            static float scroll;
+            const float sx = OH_X + 8, sw = 238, ty0 = 104, bottom = OH_Y + OH_H - 24, th = (bottom - ty0 - 2 * 12) / 3;
+            const float cx0 = sx + sw + 16, cw = OH_X + OH_W - 8 - cx0, rx = cx0 + 8, rw = cw - 16, rowStep = 88, rowH = 80;
+            const float listY = ty0 + 42, listH = bottom - 8 - listY;
+            const int n = topLoaded == topPeriod ? (int)top.size() : 0;
+            float want;
             int j;
-            char fit[160];
-            UiText(UI_BOLD, 22, px, py + 16, UI_COL_TEXT, Tr(T_TOP_TITLE), UI_LEFT);
-            UiText(UI_REGULAR, 13, px + UiTextWidth(UI_BOLD, 22, Tr(T_TOP_TITLE)) + 16, py + 17, UI_COL_TEXT3, Tr(T_TOP_SUB), UI_LEFT);
-            for (j = 2; j >= 0; j--)
+            char fit[160], hd[96], cnt[48];
+            for (j = 0; j < 3; j++)
             {
-                const float tw = UiTextWidth(j == topPeriod ? UI_BOLD : UI_REGULAR, 14, Tr(periodLabel[j])) + 24;
-                ppx -= tw;
-                if (j == topPeriod) UiRoundRect(ppx, py + 3, tw, 26, 13, UiAlpha(iconCol[OH_TOP], 0.30f), UiAlpha(iconCol[OH_TOP], 0.30f));
-                UiText(j == topPeriod ? UI_BOLD : UI_REGULAR, 14, ppx + tw * 0.5f, py + 16, j == topPeriod ? UI_COL_TEXT : UI_COL_TEXT2, Tr(periodLabel[j]), UI_CENTER);
-                ppx -= 4;
+                const float ty2 = ty0 + j * (th + 12);
+                hub_home_tile(sx, ty2, sw, th, perTop[j], perBottom[j], Tr(periodLabel[j]), Tr(perSub[j]), 0);
+                if (j == topPeriod) UiRoundRect(sx, ty2 + th - 4, sw, 4, 0, UI_COL_TEXT, UI_COL_TEXT);
+                hub_home_icon(perIcon[j], sx + 34, ty2 + 34, 1.4f, UI_COL_TEXT);
             }
-            UiText(UI_BOLD, 12, ppx - 4, py + 16, UI_COL_TEXT3, "LT  RT", UI_RIGHT);
-            if (topLoaded != topPeriod) UiText(UI_REGULAR, 17, px + pw * 0.5f, y + h * 0.5f, UI_COL_TEXT3, Tr(T_ONLINE_CONNECTING), UI_CENTER);
-            else if (top.empty()) UiText(UI_REGULAR, 17, px + pw * 0.5f, y + h * 0.5f, UI_COL_TEXT3, Tr(T_TOP_EMPTY), UI_CENTER);
-            for (j = 0; topLoaded == topPeriod && j < (int)top.size(); j++)
+            social_card(cx0, ty0, cw, bottom - ty0, 0);
+            // its head: the period and how many games; X the whole ranking
+            _snprintf(cnt, sizeof(cnt) - 1, Tr(n == 1 ? T_TOP_COUNT_1 : T_TOP_COUNT_N), n);
+            cnt[sizeof(cnt) - 1] = 0;
+            _snprintf(fit, sizeof(fit) - 1, "%s  " UI_CH_MIDDOT "  %s", Tr(periodLabel[topPeriod]), cnt);
+            fit[sizeof(fit) - 1] = 0;
+            x360_case(topLoaded == topPeriod ? fit : Tr(periodLabel[topPeriod]), hd, (int)sizeof(hd), 1);
+            UiText(UI_BOLD, 12, cx0 + 16, ty0 + 21, UI_COL_TEXT2, hd, UI_LEFT);
+            {
+                const float xw = UiText(UI_BOLD, 12, cx0 + cw - 16, ty0 + 21, UI_COL_TEXT2, Tr(T_TOP_HUB_X), UI_RIGHT);
+                UiText(UI_BOLD, 12, cx0 + cw - 16 - xw - 8, ty0 + 21, UI_COL_TEXT, "X", UI_RIGHT);
+            }
+            if (topLoaded != topPeriod) UiText(UI_REGULAR, 17, cx0 + cw * 0.5f, ty0 + (bottom - ty0) * 0.5f, UI_COL_TEXT3, Tr(T_ONLINE_CONNECTING), UI_CENTER);
+            else if (top.empty()) UiText(UI_REGULAR, 17, cx0 + cw * 0.5f, ty0 + (bottom - ty0) * 0.5f, UI_COL_TEXT3, Tr(T_TOP_EMPTY), UI_CENTER);
+            // the row picked kept in view
+            want = scroll;
+            if (topFocus)
+            {
+                if (topSel * rowStep < want) want = topSel * rowStep;
+                if (topSel * rowStep + rowH > want + listH) want = topSel * rowStep + rowH - listH;
+            }
+            else want = 0;
+            if (want < 0) want = 0;
+            scroll += (want - scroll) * 0.3f;
+            UiClip(cx0, listY - 4, cw, listH + 8);
+            for (j = 0; j < n; j++)
             {
                 const OnlineTopGame *g = &top[j];
-                const float ry = py + 42 + j * rowStep, mid = ry + rowH * 0.5f;
+                const float ry = listY + j * rowStep - scroll, mid = ry + rowH * 0.5f;
                 const int s1 = topFocus && j == topSel, have = online_have_crc1(g->code);
                 char title[96], ver[24], tx2[48], key[16];
-                int cw = 0, chh = 0;
+                int cw2 = 0, chh = 0;
                 IDirect3DTexture9 *cover = NULL;
                 float cx;
-                if (ArtKeyFromCode(g->game.c_str(), g->code.c_str(), key)) cover = room_cover(dev, key, &coverLoads, &cw, &chh);
-                UiRoundRect(px, ry, pw, rowH, 12, D3DCOLOR_ARGB(s1 ? 30 : 12, 255, 255, 255), D3DCOLOR_ARGB(s1 ? 30 : 12, 255, 255, 255));
-                if (s1) UiRoundRing(px, ry, pw, rowH, 12, 2.0f, ONLINE_PICKED);
+                if (ry + rowH < listY - 4 || ry > listY + listH + 4) continue;
+                if (ArtKeyFromCode(g->game.c_str(), g->code.c_str(), key)) cover = room_cover(dev, key, &coverLoads, &cw2, &chh);
+                UiRoundRect(rx, ry, rw, rowH, 0, s1 ? D3DCOLOR_ARGB(255, 52, 58, 76) : D3DCOLOR_ARGB(255, 30, 34, 46),
+                            s1 ? D3DCOLOR_ARGB(255, 46, 52, 68) : D3DCOLOR_ARGB(255, 26, 29, 40));
+                if (!s1) UiRoundRing(rx, ry, rw, rowH, 0, 1.0f, D3DCOLOR_ARGB(255, 90, 98, 120));
                 _snprintf(tx2, sizeof(tx2), "%d", j + 1);
-                if (j < 3)
-                {
-                    UiCircle(px + 24, mid, 13, medal[j]);
-                    UiText(UI_BOLD, 15, px + 24, mid, D3DCOLOR_ARGB(255, 30, 26, 20), tx2, UI_CENTER);
-                }
-                else UiText(UI_BOLD, 17, px + 24, mid, UI_COL_TEXT2, tx2, UI_CENTER);
-                online_box(cover, cw, chh, px + 48, ry + 5, 60, rowH - 10, 5);
+                UiCircle(rx + 30, mid, 16, j < 3 ? medal[j] : D3DCOLOR_ARGB(255, 58, 62, 80));
+                UiText(UI_BOLD, 15, rx + 30, mid, j < 3 ? D3DCOLOR_ARGB(255, 30, 26, 20) : UI_COL_TEXT, tx2, UI_CENTER);
+                online_box(cover, cw2, chh, rx + 60, ry + 8, 86, 64, 5);
                 version_split(g->game.c_str(), title, sizeof(title), ver, sizeof(ver));
-                UiTextFit(UI_BOLD, 16, pw - 126 - 160, title, fit, sizeof(fit));
-                UiText(UI_BOLD, 16, px + 122, ry + 16, UI_COL_TEXT, fit, UI_LEFT);
+                UiTextFit(UI_BOLD, 18, rw - 162 - 250, title, fit, sizeof(fit));
+                UiText(UI_BOLD, 18, rx + 162, ry + 26, UI_COL_TEXT, fit, UI_LEFT);
                 // you have that very ROM or not (first: always seen); its version (a hack's number, else the region its code
                 // says); Hack - by its name's version, or by the catalogue (a hack sent with its game's name: its CRC1 is no
                 // original's)
@@ -21244,38 +23258,42 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                     const size_t slash = g->code.find('/');
                     const u32 crc1 = slash == std::string::npos ? 0 : (u32)strtoul(g->code.c_str() + slash + 1, NULL, 16);
                     const int hack = ver[0] || (crc1 && h64_rom_catalogue_crc1(crc1) != H64_ROMKIND_ORIGINAL && h64_rom_catalogue_crc1(crc1) != H64_ROMKIND_TRANSLATION);
-                    cx = px + 122;
-                    cx += online_chip(cx, ry + 37, Tr(have ? T_TOP_HAVE_S : T_TOP_DONT_S), have ? ONLINE_GREEN : D3DCOLOR_ARGB(255, 240, 110, 100), 0) + 6;
+                    cx = rx + 162;
+                    cx += online_chip(cx, ry + 54, Tr(have ? T_TOP_HAVE_S : T_TOP_DONT_S), have ? ONLINE_GREEN : D3DCOLOR_ARGB(255, 240, 110, 100), 0) + 6;
                     if (ver[0])
                     {
                         _snprintf(tx2, sizeof(tx2) - 1, "v%s", ver[0] == 'v' || ver[0] == 'V' ? ver + 1 : ver);
                         tx2[sizeof(tx2) - 1] = 0;
-                        cx += online_chip(cx, ry + 37, tx2, D3DCOLOR_ARGB(255, 110, 190, 255), 0) + 6;
+                        cx += online_chip(cx, ry + 54, tx2, D3DCOLOR_ARGB(255, 110, 190, 255), 0) + 6;
                     }
                     else if (!hack && g->code.size() >= 4 && (g->code[3] == 'E' || g->code[3] == 'P' || g->code[3] == 'J' || g->code[3] == 'U'))
-                        cx += online_chip(cx, ry + 37, g->code[3] == 'E' ? "USA" : g->code[3] == 'P' ? "EUR" : g->code[3] == 'J' ? "JPN" : "AUS",
+                        cx += online_chip(cx, ry + 54, g->code[3] == 'E' ? "USA" : g->code[3] == 'P' ? "EUR" : g->code[3] == 'J' ? "JPN" : "AUS",
                                           D3DCOLOR_ARGB(255, 110, 190, 255), 0) + 6;
-                    if (hack) online_chip(cx, ry + 37, Tr(T_ROMKIND_HACK), D3DCOLOR_ARGB(255, 200, 150, 255), 0);
+                    if (hack) online_chip(cx, ry + 54, Tr(T_ROMKIND_HACK), D3DCOLOR_ARGB(255, 200, 150, 255), 0);
                 }
                 play_time_text(tx2, sizeof(tx2), g->minutes);
                 tx2[sizeof(tx2) - 1] = 0;
-                UiText(UI_BOLD, 18, px + pw - 92, ry + 17, UI_COL_TEXT, tx2, UI_RIGHT);
+                UiText(UI_REGULAR, 24, rx + rw - 142, ry + 30, UI_COL_TEXT, tx2, UI_RIGHT);
                 _snprintf(tx2, sizeof(tx2) - 1, Tr(T_TOP_PLAYERS), g->players);
                 tx2[sizeof(tx2) - 1] = 0;
-                UiText(UI_REGULAR, 12, px + pw - 92, ry + 37, UI_COL_TEXT3, tx2, UI_RIGHT);
+                UiText(UI_REGULAR, 12, rx + rw - 142, ry + 58, UI_COL_TEXT3, tx2, UI_RIGHT);
                 if (topPeriod == 0)
                 {
                     // since the week before: up, down, new
-                    if (!g->last) online_chip(px + pw - 78, mid, Tr(T_TOP_NEW_TAG), ONLINE_GOLD, 1);
+                    if (!g->last) online_chip(rx + rw - 56, mid, Tr(T_TOP_NEW_TAG), ONLINE_GOLD, 1);
                     else if (g->last != j + 1)
                     {
                         const int up = g->last > j + 1;
                         _snprintf(tx2, sizeof(tx2), "%s%d", up ? "+" : "-", up ? g->last - (j + 1) : (j + 1) - g->last);
-                        online_tri(px + pw - 66, mid, 12, up, up ? ONLINE_GREEN : D3DCOLOR_ARGB(255, 240, 100, 100));
-                        UiText(UI_BOLD, 13, px + pw - 54, mid, up ? ONLINE_GREEN : D3DCOLOR_ARGB(255, 240, 100, 100), tx2, UI_LEFT);
+                        online_tri(rx + rw - 66, mid, 12, up, up ? ONLINE_GREEN : D3DCOLOR_ARGB(255, 240, 100, 100));
+                        UiText(UI_BOLD, 13, rx + rw - 54, mid, up ? ONLINE_GREEN : D3DCOLOR_ARGB(255, 240, 100, 100), tx2, UI_LEFT);
                     }
                 }
             }
+            UiClip(0, 0, 0, 0);
+            // the white frame: on the period shown, else on the row picked
+            if (topFocus && topSel < n) glide_frame(frame, rx, listY + topSel * rowStep - scroll, rw, rowH);
+            else glide_frame(frame, sx, ty0 + topPeriod * (th + 12), sw, th);
         }
         else if (kind == OH_SOCIAL)
         {
@@ -21347,7 +23365,7 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
                 UiCircle(rx + 47, cy + 12, 6, UI_COL_BG_BOTTOM);
                 UiCircle(rx + 47, cy + 12, 4, u->status[0] ? ONLINE_GREEN : SOCIAL_BLUE);
                 UiText(UI_BOLD, 14, rx + 62, cy - 8, UI_COL_TEXT, u->name, UI_LEFT);
-                if (u->status[0]) online_game_line(rx + 62, cy + 10, rw - 80, 12, Tr(T_ONLINE_PLAYING), u->status, UI_COL_TEXT2);
+                if (u->status[0]) online_game_line(rx + 62, cy + 10, rw - 80, 12, Tr(T_ONLINE_PLAYING), u->status, UI_COL_TEXT2, u->plat);
                 else UiText(UI_REGULAR, 12, rx + 62, cy + 10, UI_COL_TEXT3, Tr(u->inRoom ? T_ONLINE_ST_ROOM : T_ONLINE_ST_LOBBY), UI_LEFT);
                 shownF++;
             }
@@ -21355,38 +23373,58 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
         }
         else if (kind == OH_COMMUNITY)
         {
-            // Community: the news (the newest big on the left, two more on the right; A all of them), then Discord and
-            // Telegram - each its mark, its name and what it is, its QR code to scan with a phone and its link.
-            const float bw = pw * 0.52f, sx = px + bw + 14, sw = pw - bw - 14, ny = py + 30, nh = 182;
-            const float qy = ny + nh + 16, qh = y + h - pad - qy, cw = (pw - 14) * 0.5f;
-            UiText(UI_BOLD, 20, px, py + 10, UI_COL_TEXT, Tr(T_ONLINE_NEWS), UI_LEFT);
-            UiText(UI_REGULAR, 13, px + UiTextWidth(UI_BOLD, 20, Tr(T_ONLINE_NEWS)) + 18, py + 11, UI_COL_TEXT3, Tr(T_OHUB_NEWS_SUB), UI_LEFT);
-            UiFooter(px + pw - UiFooterWidth(Tr(T_OHUB_SEE_NEWS)), py + 10, Tr(T_OHUB_SEE_NEWS));
+            // Community (proto_comunidad, 12-24): no account over it, all the screen - the newest news big in red (its text
+            // whole, A all of them), the ones before it in rows on the right; Discord and Telegram under them in their colours,
+            // each its mark, what it is, its link and its QR code big enough to scan.
+            const float X0 = OH_X + 8, X1 = OH_X + OH_W - 8, Y0 = 84, Y1 = OH_Y + OH_H - 14, bw = (X1 - X0) * 0.62f, nh = 250;
+            const float RX = X0 + bw + 14, cy = Y0 + nh + 14, ch = Y1 - cy, cw = (X1 - X0 - 12) * 0.5f;
+            const D3DCOLOR white = D3DCOLOR_ARGB(255, 255, 255, 255);
+            char fit[200];
             if (!newsHave || news.empty())
             {
-                UiRoundRect(px, ny, pw, nh, 14, D3DCOLOR_ARGB(12, 255, 255, 255), D3DCOLOR_ARGB(12, 255, 255, 255));
-                UiText(UI_REGULAR, 17, px + pw * 0.5f, ny + nh * 0.5f, UI_COL_TEXT3, Tr(newsHave ? T_ONLINE_EMPTY : T_ONLINE_CONNECTING), UI_CENTER);
+                UiRoundRect(X0, Y0, X1 - X0, nh, 0, D3DCOLOR_ARGB(255, 34, 38, 52), D3DCOLOR_ARGB(255, 24, 27, 37));
+                UiText(UI_REGULAR, 17, (X0 + X1) * 0.5f, Y0 + nh * 0.5f, UI_COL_TEXT3, Tr(newsHave ? T_ONLINE_EMPTY : T_ONLINE_CONNECTING), UI_CENTER);
             }
             else
             {
-                hub_news_card(&news[0], px, ny, news.size() > 1 ? bw : pw, nh, 1);
-                for (k = 1; k < 3 && k < (int)news.size(); k++) hub_news_card(&news[k], sx, ny + (k - 1) * (nh + 6) * 0.5f, sw, (nh - 6) * 0.5f, 0);
+                const OnlineNews *nw = &news[0];
+                const float tagW = UiTextWidth(UI_BOLD, 11, Tr(T_OHUB_NEW)) + 22;
+                UiRoundRect(X0, Y0, bw, nh, 0, D3DCOLOR_ARGB(255, 150, 52, 44), D3DCOLOR_ARGB(255, 112, 38, 32));
+                hub_home_icon(UI_ICON_GLOBE, X0 + 36, Y0 + 36, 1.3f, white);
+                UiRoundRect(X0 + 64, Y0 + 25, tagW, 22, 11, D3DCOLOR_ARGB(255, 255, 150, 80), D3DCOLOR_ARGB(255, 255, 150, 80));
+                UiText(UI_BOLD, 11, X0 + 64 + tagW * 0.5f, Y0 + 36, D3DCOLOR_ARGB(255, 40, 20, 10), Tr(T_OHUB_NEW), UI_CENTER);
+                UiText(UI_BOLD, 13, X0 + 76 + tagW, Y0 + 36, D3DCOLOR_ARGB(255, 255, 220, 210), nw->date.c_str(), UI_LEFT);
+                UiTextFit(UI_BOLD, 22, bw - 40, nw->title.c_str(), fit, sizeof(fit));
+                UiText(UI_BOLD, 22, X0 + 20, Y0 + 82, UI_COL_TEXT, fit, UI_LEFT);
+                paragraph(UI_REGULAR, 15, X0 + 20, Y0 + 102, bw - 40, 4, D3DCOLOR_ARGB(255, 255, 235, 230), nw->text.c_str());
+                UiFooter(X0 + 20, Y0 + nh - 26, Tr(T_OHUB_SEE_NEWS));
+                // the ones before it
+                UiRoundRect(RX, Y0, X1 - RX, nh, 0, D3DCOLOR_ARGB(255, 34, 38, 52), D3DCOLOR_ARGB(255, 24, 27, 37));
+                hub_home_heading(UI_ICON_LIST, RX + 12, Y0 + 20, T_ONLINE_NEWS);
+                for (k = 1; k < 4 && k < (int)news.size(); k++)
+                {
+                    const float ry = Y0 + 40 + (k - 1) * 68;
+                    UiRect(RX + 10, ry, X1 - RX - 20, 60, k & 1 ? D3DCOLOR_ARGB(255, 40, 45, 60) : D3DCOLOR_ARGB(255, 30, 34, 46));
+                    UiText(UI_BOLD, 11, RX + 22, ry + 16, UI_COL_TEXT3, news[k].date.c_str(), UI_LEFT);
+                    UiTextFit(UI_BOLD, 14, X1 - RX - 44, news[k].title.c_str(), fit, sizeof(fit));
+                    UiText(UI_BOLD, 14, RX + 22, ry + 38, UI_COL_TEXT, fit, UI_LEFT);
+                }
             }
             for (k = 0; k < 2; k++)
             {
                 const D3DCOLOR col = k ? D3DCOLOR_ARGB(255, 42, 171, 238) : D3DCOLOR_ARGB(255, 88, 101, 242);
-                const float cx = px + k * (cw + 14), mod = (qh - 24) / 33 < 5 ? (qh - 24) / 33 : 5, qs = mod * 33;
-                UiRoundRect(cx, qy, cw, qh, 16, UiAlpha(col, 0.14f), UiAlpha(col, 0.14f));
-                UiRoundRing(cx, qy, cw, qh, 16, 1.0f, UiAlpha(col, 0.6f));
-                UiCircle(cx + 46, qy + 44, 26, col);
-                if (k) menu_icon(UI_ICON_PLANE, cx + 45, qy + 45, D3DCOLOR_ARGB(255, 255, 255, 255));
-                else discord_mark(cx + 46, qy + 44, 34);
-                UiText(UI_BOLD, 22, cx + 86, qy + 34, UI_COL_TEXT, k ? "Telegram" : "Discord", UI_LEFT);
-                UiText(UI_REGULAR, 13, cx + 86, qy + 58, UI_COL_TEXT2, Tr(k ? T_OHUB_TELEGRAM_SUB : T_OHUB_DISCORD_SUB), UI_LEFT);
-                UiText(UI_BOLD, 13, cx + 20, qy + qh - 72, UI_COL_TEXT, Tr(T_OHUB_SCAN), UI_LEFT);
-                UiText(UI_BOLD, 14, cx + 20, qy + qh - 48, k ? col : D3DCOLOR_ARGB(255, 150, 160, 255), k ? TELEGRAM_URL : DISCORD_URL, UI_LEFT);
-                UiText(UI_REGULAR, 12, cx + 20, qy + qh - 24, UI_COL_TEXT3, Tr(T_OHUB_OR_TYPE), UI_LEFT);
-                qr_draw(k ? s_telegramQr : s_discordQr, cx + cw - qs - 12, qy + (qh - qs) * 0.5f, mod);
+                const float cx = X0 + k * (cw + 12), mod = (ch - 36) / 33 < 6 ? (ch - 36) / 33 : 6, qs = mod * 33;
+                UiRoundRect(cx, cy, cw, ch, 0, k ? D3DCOLOR_ARGB(255, 30, 130, 190) : D3DCOLOR_ARGB(255, 70, 80, 190),
+                            k ? D3DCOLOR_ARGB(255, 22, 100, 150) : D3DCOLOR_ARGB(255, 52, 60, 150));
+                UiCircle(cx + 44, cy + 44, 26, col);
+                if (k) menu_icon(UI_ICON_PLANE, cx + 43, cy + 45, white);
+                else discord_mark(cx + 44, cy + 44, 34);
+                UiText(UI_BOLD, 24, cx + 86, cy + 34, UI_COL_TEXT, k ? "Telegram" : "Discord", UI_LEFT);
+                UiText(UI_REGULAR, 14, cx + 86, cy + 60, D3DCOLOR_ARGB(255, 220, 228, 245), Tr(k ? T_OHUB_TELEGRAM_SUB : T_OHUB_DISCORD_SUB), UI_LEFT);
+                UiText(UI_BOLD, 12, cx + 20, cy + ch - 76, D3DCOLOR_ARGB(255, 220, 228, 245), Tr(T_OHUB_SCAN), UI_LEFT);
+                UiText(UI_BOLD, 16, cx + 20, cy + ch - 52, UI_COL_TEXT, k ? TELEGRAM_URL : DISCORD_URL, UI_LEFT);
+                UiText(UI_REGULAR, 12, cx + 20, cy + ch - 28, D3DCOLOR_ARGB(255, 200, 210, 235), Tr(T_OHUB_OR_TYPE), UI_LEFT);
+                qr_draw(k ? s_telegramQr : s_discordQr, cx + cw - qs - 18, cy + (ch - qs) * 0.5f, mod);
             }
         }
         else if (kind == OH_DONATE)
@@ -21397,7 +23435,7 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
             static const int tierPerk[3][3] = { { T_OHUB_T1_P1, T_OHUB_T1_P2, 0 }, { T_OHUB_T2_P1, T_OHUB_T2_P2, T_OHUB_T2_P3 }, { T_OHUB_T3_P1, T_OHUB_T3_P2, 0 } };
             static const D3DCOLOR tierCol[3] = { D3DCOLOR_ARGB(255, 90, 160, 255), D3DCOLOR_ARGB(255, 170, 130, 255), D3DCOLOR_ARGB(255, 255, 196, 70) };
             const D3DCOLOR prem = D3DCOLOR_ARGB(255, 255, 80, 190);
-            const float dx = x + 14, dw = w - 28, dy = py - 6, ty = dy + 56, th = 108, tw = (dw - 30) / 4;
+            const float dx = x + 8, dw = w - 16, dy = 84, ty = dy + 56, th = 108, tw = (dw - 30) / 4;
             const float gy = ty + th + 10, gh = y + h - 12 - gy, gw = (dw - 20) / 3;
             const float glow = 0.5f + 0.5f * sinf(UiTime() * 3.0f);
             const DonateWay *cw = &s_donateWays[2 + coin];
@@ -21520,6 +23558,8 @@ static int online_hub_run(IDirect3DDevice9 *dev, Config *c)
 }
 
 // The settings for all games, from the ROM list.
+static int s_settingsOnInterface;   // the home's START > Interface: Settings opened on that page (once)
+
 static void settings_loop(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, int ctlTest)
 {
     UiMenu m;
@@ -21528,6 +23568,7 @@ static void settings_loop(IDirect3DDevice9 *dev, Config *c, const char *settings
     SettingsBuild(&m, c, 0);
     s_browser = 1;
     settings_main(&m, c);
+    if (s_settingsOnInterface) { s_settingsOnInterface = 0; settings_interface(&m, c); }
     if (ctlTest >= 300)
     {
         settings_graphics(&m, c);            // controlstest=300+N: the Graphics page, on item N
@@ -22854,6 +24895,28 @@ static void fx_vortex(float t)
 }
 
 // Image 4: rings of light spreading from the middle and fading out.
+// A circle as a line (radius r, thick), its points closer the bigger it is: stepped round by a rotation.
+static void fx_ring_line(float cx, float cy, float r, float thick, D3DCOLOR c)
+{
+    float xy[2 * 161], ca = 1, sa = 0, cs, ss;
+    int n = (int)(r * 0.3f), i;
+    if (n < 24) n = 24;
+    if (n > 160) n = 160;
+    cs = cosf(6.2831853f / n);
+    ss = sinf(6.2831853f / n);
+    for (i = 0; i < n; i++)
+    {
+        const float m = ca * cs - sa * ss;
+        xy[i * 2] = cx + ca * r;
+        xy[i * 2 + 1] = cy + sa * r;
+        sa = sa * cs + ca * ss;
+        ca = m;
+    }
+    xy[n * 2] = xy[0];   // closed: its joint as smooth as the rest
+    xy[n * 2 + 1] = xy[1];
+    UiPolyline(xy, n + 1, thick, 1.0f, c);
+}
+
 static void fx_ripples(float t)
 {
     const float cx = UI_WIDTH * 0.5f, cy = UI_HEIGHT * 0.5f;
@@ -22862,8 +24925,10 @@ static void fx_ripples(float t)
     {
         float r = fmodf(t * 55 + i * 55, 660), fade = 1.0f - r / 660;
         if (r < 4) continue;
-        UiRoundRing(cx - r, cy - r, r * 2, r * 2, r, 2.5f, fx_pal(r / 660, (int)(150 * fade)));
-        UiRoundRing(cx - r - 4, cy - r - 4, r * 2 + 8, r * 2 + 8, r + 4, 5.0f, fx_pal(r / 660, (int)(40 * fade)));
+        // (12-24: as lines round the circle - a rounded ring filled its whole box with the shader, 24 of them up to
+        // 1320 px a side: the GPU's work; the same rings, each inside its edge as UiRoundRing's)
+        fx_ring_line(cx, cy, r - 1.25f, 2.5f, fx_pal(r / 660, (int)(150 * fade)));
+        fx_ring_line(cx, cy, r + 1.5f, 5.0f, fx_pal(r / 660, (int)(40 * fade)));
     }
     UiShadow(cx - 50, cy - 50, 100, 100, 50, 40, fx_pal(0, 90));
 }
@@ -22878,19 +24943,29 @@ static void fx_silk(float t)
         int rgb[3];
         float k = 6.2831853f / (700 + band * 160);
         fx_rgb(band * 0.5f, 0, rgb);
+        // (12-24: the band's two waves worked out once - sine and cosine at each x -, each line those turned by its
+        // phase: sin(A + p) = sin A cos p + cos A sin p; not 324 sines a line)
+        enum { SILK_N = (int)(UI_WIDTH / WAVE_SLICE) + 3 };
+        float s1[SILK_N], c1[SILK_N], s2[SILK_N], c2[SILK_N];
+        int n = 0, q;
+        for (x = 0; x <= UI_WIDTH + WAVE_SLICE && n < SILK_N; x += WAVE_SLICE, n++)
+        {
+            const float a1 = x * k + t * (0.5f + band * 0.15f) + band, a2 = x * k * 2.1f - t * 0.7f;
+            s1[n] = sinf(a1); c1[n] = cosf(a1); s2[n] = sinf(a2); c2[n] = cosf(a2);
+        }
         for (line = 0; line < 10; line++)
         {
             // One smooth ribbon each (UiPolyline), every 8 pixels: 16-pixel pieces showed their corners and joints.
-            float ph = line * 0.09f, pts[2 * ((int)(UI_WIDTH / WAVE_SLICE) + 3)];
-            int a = 26 + (line == 0 || line == 9 ? 50 : 0), np = 0;
-            for (x = 0; x <= UI_WIDTH + WAVE_SLICE && np < (int)(sizeof(pts) / sizeof(pts[0])) / 2; x += WAVE_SLICE)
+            const float ph = line * 0.09f, cp1 = cosf(ph * 3), sp1 = sinf(ph * 3), cp2 = cosf(ph * 5), sp2 = sinf(ph * 5);
+            const float base = 380 + band * 25 + line * 4.0f;
+            float pts[2 * SILK_N];
+            const int a = 26 + (line == 0 || line == 9 ? 50 : 0);
+            for (q = 0; q < n; q++)
             {
-                pts[2 * np] = x;
-                pts[2 * np + 1] = 380 + band * 25 + 70 * sinf(x * k + t * (0.5f + band * 0.15f) + ph * 3 + band) +
-                                  28 * sinf(x * k * 2.1f - t * 0.7f + ph * 5) + line * 4.0f;
-                np++;
+                pts[2 * q] = q * WAVE_SLICE;
+                pts[2 * q + 1] = base + 70 * (s1[q] * cp1 + c1[q] * sp1) + 28 * (s2[q] * cp2 + c2[q] * sp2);
             }
-            UiPolyline(pts, np, 1.6f, 1.2f, fx_col(a, rgb[0], rgb[1], rgb[2]));
+            UiPolyline(pts, n, 1.6f, 1.2f, fx_col(a, rgb[0], rgb[1], rgb[2]));
         }
     }
 }
@@ -23492,32 +25567,100 @@ static void fx_warp(float t)
 #define SP_H ((float)UI_HEIGHT)
 #define SP_K (SP_W / 960.0f)
 #define SP_TAU 6.2831853f
-static IDirect3DTexture9 *s_spWhite;
 
 static float sp_clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 static float sp_ease(float a, float b, float t) { const float x = sp_clamp01((t - a) / (b - a)); return x * x * (3 - 2 * x); }
 // A steady pseudo-random number around 0 (about -1..1, most near 0), for `i`.
 static float sp_gauss(int i) { return (fx_rand(i) + fx_rand(i + 7777) + fx_rand(i + 15551) + fx_rand(i + 23339) - 2.0f) * 0.5f; }
 
-// Filled shapes: triangles of a small white picture, tinted.
-static IDirect3DTexture9 *sp_white(void)
+// Stars worked out once (12-24, fx_bench: thousands of them each worked out again every frame, 16-33 ms): each one's
+// distance (rr) and angle in its disk, how fast it turns (k: its angle + spin * k), a lift (yo, by R), its size, its
+// colour (a, r, g, b: fx_col's) and that colour made (col, again when the colours or the opacity change); u and v the
+// effect's own. Kept while the same effect is drawn (another one frees them).
+struct SpPt { float rr, ang, k, yo, sz, u, v, c, s; int a, r, g, b; D3DCOLOR col; };   // (c, s: its angle's cosine and sine now)
+struct SpPts { int key, n, turned, slice; SpPt *p; u32 sig; float spin; };
+#define SP_PTS_SETS 48
+static SpPts s_spPts[SP_PTS_SETS];
+static int s_spPtsFx = -1;
+static SpPts *sp_pts(int key, int n, int *fresh)
 {
-    if (!s_spWhite && UiDevice())
+    int i, empty = -1;
+    *fresh = 0;
+    if (s_spPtsFx != s_bgEffect)
     {
-        unsigned char px[4 * 4 * 4];
-        memset(px, 255, sizeof(px));
-        s_spWhite = UiImageCreate(UiDevice(), px, 4, 4);
+        for (i = 0; i < SP_PTS_SETS; i++) { free(s_spPts[i].p); s_spPts[i].p = NULL; }
+        s_spPtsFx = s_bgEffect;
     }
-    return s_spWhite;
+    for (i = 0; i < SP_PTS_SETS; i++)
+    {
+        if (s_spPts[i].p && s_spPts[i].key == key && s_spPts[i].n == n) return &s_spPts[i];
+        if (!s_spPts[i].p && empty < 0) empty = i;
+    }
+    if (empty < 0 || n <= 0) return NULL;
+    s_spPts[empty].p = (SpPt *)calloc(n, sizeof(SpPt));
+    if (!s_spPts[empty].p) return NULL;
+    s_spPts[empty].key = key;
+    s_spPts[empty].n = n;
+    s_spPts[empty].sig = 0;
+    s_spPts[empty].turned = 0;
+    s_spPts[empty].slice = 0;
+    *fresh = 1;
+    return &s_spPts[empty];
 }
-static int sp_begin(void) { if (!sp_white()) return 0; UiQuadsBegin(s_spWhite); return 1; }
-static void sp_end(void) { UiQuadsEnd(); }
+// Their colours made again when the chosen colours or the opacity changed.
+static void sp_pts_colours(SpPts *ps)
+{
+    const u32 sig = ((s_fxRemap ? s_fxRemapSig : 0) ^ ((u32)s_fxOpacity * 2654435761u)) | 1u;
+    int i;
+    if (ps->sig == sig) return;
+    for (i = 0; i < ps->n; i++) ps->p[i].col = fx_col(ps->p[i].a, ps->p[i].r, ps->p[i].g, ps->p[i].b);
+    ps->sig = sig;
+}
+// The stars as squares: turned by spin in their disk (radius R, seen at tilt), the disk turned by rot (cr, sr).
+// Each star's turn carried on from the frame before by a small rotation (its cosine and sine kept; second order), a
+// 128th of them worked out exactly each frame so none drifts; all of them the first time and after a jump.
+static void sp_pts_draw(SpPts *ps, float cx, float cy, float R, float tilt, float cr, float sr, float spin)
+{
+    const float Rt = R * tilt, d = spin - ps->spin;
+    int i;
+    sp_pts_colours(ps);
+    if (!ps->turned || d > 0.05f || d < -0.05f)
+    {
+        for (i = 0; i < ps->n; i++) { SpPt *p = &ps->p[i]; const float a = p->ang + spin * p->k; p->c = cosf(a); p->s = sinf(a); }
+        ps->turned = 1;
+    }
+    else
+    {
+        const int step = ps->n / 128 + 1, end = ps->slice + step < ps->n ? ps->slice + step : ps->n;
+        if (d != 0)
+            for (i = 0; i < ps->n; i++)
+            {
+                SpPt *p = &ps->p[i];
+                const float da = d * p->k, h = 1.0f - da * da * 0.5f, c = p->c;
+                p->c = c * h - p->s * da;
+                p->s = p->s * h + c * da;
+            }
+        for (i = ps->slice; i < end; i++) { SpPt *p = &ps->p[i]; const float a = p->ang + spin * p->k; p->c = cosf(a); p->s = sinf(a); }
+        ps->slice = end >= ps->n ? 0 : end;
+    }
+    ps->spin = spin;
+    UiDotsBegin();
+    for (i = 0; i < ps->n; i++)
+    {
+        const SpPt *p = &ps->p[i];
+        const float x = p->c * p->rr * R, y = p->s * p->rr * Rt + p->yo * R;
+        UiDotAdd(cx + x * cr - y * sr, cy + x * sr + y * cr, p->sz, p->col);
+    }
+}
+
+// (12-24: solid triangles in the shapes' batch - UiSolidTri -, no picture: each shape had its own draw and texture change)
+static int sp_begin(void) { return 1; }
+static void sp_end(void) {}
 static void sp_tri(float x0, float y0, float x1, float y1, float x2, float y2, D3DCOLOR c)
 {
-    static const float uv[6] = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };
     float xy[6];
     xy[0] = x0; xy[1] = y0; xy[2] = x1; xy[3] = y1; xy[4] = x2; xy[5] = y2;
-    UiTrisAdd(xy, uv, c);
+    UiSolidTri(xy, c);
 }
 // A polygon (xy[2n]) filled as a fan from its middle: convex shapes, and shapes seen whole from their middle.
 static void sp_fill(const float *xy, int n, D3DCOLOR c)
@@ -23533,27 +25676,37 @@ static void sp_fill(const float *xy, int n, D3DCOLOR c)
 // An ellipse (rotated by rot), from angle a0 to a1: filled, or its outline.
 static void sp_ellipse(float cx, float cy, float rx, float ry, float rot, D3DCOLOR c)
 {
+    static float ca[40], sa[40];   // the circle's 40 points (12-24: not worked out again each time)
     float xy[40 * 2];
-    const float cr = cosf(rot), sr = sinf(rot);
-    int i;
-    for (i = 0; i < 40; i++)
+    const float cr = rot ? cosf(rot) : 1.0f, sr = rot ? sinf(rot) : 0.0f, big = fabsf(rx) > fabsf(ry) ? fabsf(rx) : fabsf(ry);
+    // (12-24: fewer points the smaller - 8 under 3 px of radius, 10 under 7, 20 under 14 -, its edge within a third of
+    // a pixel of the round one)
+    const int stride = big < 3 ? 5 : big < 7 ? 4 : big < 14 ? 2 : 1;
+    int i, n = 0;
+    if (!ca[0])
+        for (i = 0; i < 40; i++) { ca[i] = cosf(i * SP_TAU / 40); sa[i] = sinf(i * SP_TAU / 40); }
+    for (i = 0; i < 40; i += stride, n++)
     {
-        const float a = i * SP_TAU / 40, x = cosf(a) * rx, y = sinf(a) * ry;
-        xy[i * 2] = cx + x * cr - y * sr;
-        xy[i * 2 + 1] = cy + x * sr + y * cr;
+        const float x = ca[i] * rx, y = sa[i] * ry;
+        xy[n * 2] = cx + x * cr - y * sr;
+        xy[n * 2 + 1] = cy + x * sr + y * cr;
     }
-    sp_fill(xy, 40, c);
+    sp_fill(xy, n, c);
 }
 static void sp_arc(float cx, float cy, float rx, float ry, float rot, float a0, float a1, float thick, D3DCOLOR c)
 {
     float xy[49 * 2];
-    const float cr = cosf(rot), sr = sinf(rot);
+    const float cr = rot ? cosf(rot) : 1.0f, sr = rot ? sinf(rot) : 0.0f, step = (a1 - a0) / 48, cs = cosf(step), ss = sinf(step);
+    float ca = cosf(a0), sa = sinf(a0);
     int i;
     for (i = 0; i <= 48; i++)
     {
-        const float a = a0 + (a1 - a0) * i / 48, x = cosf(a) * rx, y = sinf(a) * ry;
+        // (12-24: round by a rotation, not 98 sines a call)
+        const float x = ca * rx, y = sa * ry, n = ca * cs - sa * ss;
         xy[i * 2] = cx + x * cr - y * sr;
         xy[i * 2 + 1] = cy + x * sr + y * cr;
+        sa = sa * cs + ca * ss;
+        ca = n;
     }
     UiPolyline(xy, 49, thick, 1.0f, c);
 }
@@ -23668,10 +25821,14 @@ static void fx_galaxy(float t)
     sp_vgrad(0, SP_H, fx_col(255, 3, 4, 9), fx_col(255, 7, 6, 15));
     sp_stars(11, 220, t, 0, 0, 0.6f, SP_H);
     sp_glow(cx, cy, R * 1.2f, fx_col(50, 90, 70, 160));
-    for (i = 0; i < 6500; i++)
+    {
+    int fresh;
+    SpPts *ps = sp_pts(31000, 6500, &fresh);   // (12-24: worked out once, then only turned)
+    for (i = 0; ps && fresh && i < 6500; i++)
     {
         const int bulge = i < 1400, arm = i % 3;
-        float rr, ang, a, x, y, warm, s;
+        SpPt *p = &ps->p[i];
+        float rr, ang, warm;
         if (bulge) { rr = fabsf(sp_gauss(i)) * 0.22f; ang = fx_rand(i + 50000) * SP_TAU; }
         else
         {
@@ -23679,12 +25836,15 @@ static void fx_galaxy(float t)
             if (rr > 1.05f) rr = 1.05f;
             ang = arm * 2.0944f + rr * 7.5f + sp_gauss(i + 30000) * (1.5f - 0.8f * rr);
         }
-        a = ang + spin * (1.4f - rr);
-        x = cosf(a) * rr * R;
-        y = sinf(a) * rr * R * tilt;
+        p->rr = rr;
+        p->ang = ang;
+        p->k = 1.4f - rr;
         warm = sp_clamp01(1 - rr * 1.6f);
-        s = fx_rand(i + 40000) < 0.03f ? 2.4f : 1.0f + fx_rand(i + 41000) * 1.3f;
-        UiRect(cx + x * cr - y * sr, cy + x * sr + y * cr, s, s, fx_col((int)(70 + 150 * fx_rand(i + 42000)), (int)(200 + 55 * warm), (int)(185 + 55 * warm), (int)(255 - 90 * warm)));
+        p->sz = fx_rand(i + 40000) < 0.03f ? 2.4f : 1.0f + fx_rand(i + 41000) * 1.3f;
+        p->a = (int)(70 + 150 * fx_rand(i + 42000));
+        p->r = (int)(200 + 55 * warm); p->g = (int)(185 + 55 * warm); p->b = (int)(255 - 90 * warm);
+    }
+    if (ps) sp_pts_draw(ps, cx, cy, R, tilt, cr, sr, spin);
     }
     for (i = 0; i < 140; i++)
     {
@@ -23902,17 +26062,29 @@ static void fx_meteors(float t)
 // and under it, the ring of light at its edge.
 static void sp_bh_disk(float t, float cx, float cy, float R, int front)
 {
-    int i;
-    for (i = 0; i < 2600; i++)
+    const float c4 = cosf(0.4f), s4 = sinf(0.4f);
+    int i, fresh;
+    SpPts *ps = sp_pts(80000, 2600, &fresh);   // (12-24: worked out once)
+    for (i = 0; ps && fresh && i < 2600; i++)
     {
-        const float rr = 1.25f + powf(fx_rand(i + 80000), 1.6f) * 2.6f, a = fx_rand(i + 81000) * SP_TAU + t * 1.6f / powf(rr, 1.5f), y0 = sinf(a);
-        float dop, heat, s;
+        SpPt *p = &ps->p[i];
+        p->rr = 1.25f + powf(fx_rand(i + 80000), 1.6f) * 2.6f;
+        p->ang = fx_rand(i + 81000) * SP_TAU;
+        p->k = 1.6f / powf(p->rr, 1.5f);
+        p->u = 1 - (p->rr - 1.25f) / 2.6f;   // heat
+        p->sz = (0.8f + fx_rand(i + 82000) * 1.4f) * SP_K;
+        p->v = 255 * (0.3f + fx_rand(i + 83000) * 0.7f);
+    }
+    UiDotsBegin();
+    for (i = 0; ps && i < 2600; i++)
+    {
+        const SpPt *p = &ps->p[i];
+        const float a = p->ang + t * p->k, y0 = sinf(a), x0 = cosf(a);
+        float dop, hd;
         if ((y0 > 0) != (front != 0)) continue;
-        dop = 0.55f + 0.45f * cosf(a + 0.4f);
-        heat = 1 - (rr - 1.25f) / 2.6f;
-        s = (0.8f + fx_rand(i + 82000) * 1.4f) * SP_K;
-        UiRect(cx + cosf(a) * rr * R, cy + y0 * rr * R * 0.22f, s, s,
-               fx_col((int)(255 * (0.3f + fx_rand(i + 83000) * 0.7f) * dop), 255, (int)(140 + 110 * heat * dop), (int)(60 + 190 * heat * dop * dop)));
+        dop = 0.55f + 0.45f * (x0 * c4 - y0 * s4);
+        hd = p->u * dop;
+        UiDotAdd(cx + x0 * p->rr * R, cy + y0 * p->rr * R * 0.22f, p->sz, fx_col((int)(p->v * dop), 255, (int)(140 + 110 * hd), (int)(60 + 190 * hd * dop)));
     }
 }
 static void fx_black_hole(float t)
@@ -24292,7 +26464,7 @@ static void fx_constellations(float t)
 static void fx_deep_field(float t)
 {
     const float cx = SP_W * 0.5f, cy = SP_H * 0.5f, F = SP_W * 0.32f;
-    int i, k;
+    int i, k, q;
     sp_vgrad(0, SP_H, fx_col(255, 1, 1, 5), fx_col(255, 3, 3, 11));
     sp_stars(152, 160, t, 0, 0, 0.6f, SP_H);
     for (i = 0; i < 240; i++)
@@ -24307,17 +26479,29 @@ static void fx_deep_field(float t)
         sp_ellipse(x, y, s * 0.45f, s * 0.45f * el, rot, fx_col((int)(110 * a), r, g, b));
         UiCircle(x, y, s * 0.15f + 0.8f, fx_col((int)(230 * a), 255, 250, 235));
         if (type < 0.45f && s > 8)
+        {
+            // (12-24: the curve from a table, not 160 sines and exponentials a galaxy)
+            static float cx2[2][20], cy2[2][20];
+            const float cro = cosf(rot), sro = sinf(rot);
+            if (!cx2[0][1])
+                for (k = 0; k < 2; k++)
+                    for (q = 0; q < 20; q++)
+                    {
+                        const float th = q / 20.0f * 4 + k * 3.14159f, e = 0.12f * expf(th * 0.42f);
+                        cx2[k][q] = cosf(th) * e;
+                        cy2[k][q] = sinf(th) * e;
+                    }
             for (k = 0; k < 2; k++)
             {
                 float xy[20 * 2];
-                int q;
                 for (q = 0; q < 20; q++)
                 {
-                    const float th = q / 20.0f * 4 + k * 3.14159f, rr = s * 0.12f * expf(th * 0.42f), ex = cosf(th) * rr, ey = sinf(th) * rr * el;
-                    xy[q * 2] = x + ex * cosf(rot) - ey * sinf(rot); xy[q * 2 + 1] = y + ex * sinf(rot) + ey * cosf(rot);
+                    const float ex = cx2[k][q] * s, ey = cy2[k][q] * s * el;
+                    xy[q * 2] = x + ex * cro - ey * sro; xy[q * 2 + 1] = y + ex * sro + ey * cro;
                 }
                 UiPolyline(xy, 20, s * 0.08f > 0.8f ? s * 0.08f : 0.8f, 1.0f, fx_col((int)(120 * a), r, g, b));
             }
+        }
     }
 }
 
@@ -25767,11 +27951,14 @@ static void sp_galaxy_draw(const SpGal *g)
         const float x = cosf(a + g->spin * (1.3f - rr)) * rr * g->R, y = sinf(a + g->spin * (1.3f - rr)) * rr * g->R * g->tilt;
         sp_glow(g->cx + x * cr - y * sr, g->cy + x * sr + y * cr, g->R * (0.16f - 0.08f * rr), fx_col((int)(30 * g->bright * (1.1f - rr)), g->arm[0], g->arm[1], g->arm[2]));
     }
-    for (i = 0; i < g->n; i++)
+    {
+    int fresh;
+    SpPts *ps = sp_pts(g->seed * 1009 + g->arms, g->n, &fresh);   // (12-24: worked out once, then only turned)
+    for (i = 0; ps && fresh && i < g->n; i++)
     {
         const int k = g->seed * 100003 + i, bulge = !g->arms || fx_rand(k) < 0.24f;
-        float rr, ang, x, y, w, sz;
-        int c[3], q;
+        SpPt *p = &ps->p[i];
+        float rr, ang, w;
         if (bulge)
         {
             rr = fabsf(sp_gauss(k + 1)) * (g->arms ? 0.24f : 0.75f);
@@ -25792,13 +27979,17 @@ static void sp_galaxy_draw(const SpGal *g)
             }
             else ang = arm * SP_TAU / g->arms + (rr - g->bar) * g->wind + sp_gauss(k + 5) * (0.95f - 0.45f * rr);
         }
-        ang += g->spin * (1.3f - rr);
-        x = cosf(ang) * rr * g->R;
-        y = sinf(ang) * rr * g->R * g->tilt;
+        p->rr = rr;
+        p->ang = ang;
+        p->k = 1.3f - rr;
         w = sp_clamp01(1 - rr * 2.2f);
-        for (q = 0; q < 3; q++) c[q] = (int)(g->arm[q] + (g->core[q] - g->arm[q]) * w);
-        sz = (fx_rand(k + 6) < 0.03f ? 2.2f : 0.9f + fx_rand(k + 7) * 1.1f) * SP_K;
-        UiRect(g->cx + x * cr - y * sr, g->cy + x * sr + y * cr, sz, sz, fx_col((int)((70 + 150 * fx_rand(k + 8)) * g->bright), c[0], c[1], c[2]));
+        p->r = (int)(g->arm[0] + (g->core[0] - g->arm[0]) * w);
+        p->g = (int)(g->arm[1] + (g->core[1] - g->arm[1]) * w);
+        p->b = (int)(g->arm[2] + (g->core[2] - g->arm[2]) * w);
+        p->sz = (fx_rand(k + 6) < 0.03f ? 2.2f : 0.9f + fx_rand(k + 7) * 1.1f) * SP_K;
+        p->a = (int)((70 + 150 * fx_rand(k + 8)) * g->bright);
+    }
+    if (ps) sp_pts_draw(ps, g->cx, g->cy, g->R, g->tilt, cr, sr, g->spin);
     }
     for (i = 0; g->arms && i < 40 * g->arms; i++)
     {
@@ -25833,18 +28024,26 @@ static void fx_andromeda(float t)
         const float f = k / 12.0f;
         sp_ellipse(cx, cy, R * f, R * f * tilt, rot, fx_col((int)(8 + 9 * (1 - f)), (int)(170 + 85 * (1 - f)), (int)(185 + 40 * (1 - f)), (int)(255 - 80 * (1 - f))));
     }
-    for (i = 0; i < 9000; i++)
     {
-        // stars: thicker towards the middle; drawn towards two arms wound tight (rings, seen so slanted)
-        float rr = -logf(fx_rand(i + 190000) * 0.98f + 0.02f) * 0.3f, ang = fx_rand(i + 190100) * SP_TAU, x, y, w;
-        if (rr > 1.08f) rr = 1.08f;
-        ang -= 0.32f * sinf(2 * (ang - rr * 13.0f));
-        ang += spin * (1.4f - rr);
-        x = cosf(ang) * rr * R;
-        y = sinf(ang) * rr * R * tilt + sp_gauss(i + 190200) * R * 0.012f;
-        w = sp_clamp01(1 - rr * 2.6f);
-        UiRect(cx + x * cr - y * sr, cy + x * sr + y * cr, 1.1f * SP_K, 1.1f * SP_K,
-               fx_col((int)(60 + 120 * fx_rand(i + 190300)), (int)(165 + 90 * w), (int)(185 + 40 * w), (int)(255 - 80 * w)));
+        int fresh;
+        SpPts *ps = sp_pts(190000, 9000, &fresh);   // (12-24: worked out once, then only turned)
+        for (i = 0; ps && fresh && i < 9000; i++)
+        {
+            // stars: thicker towards the middle; drawn towards two arms wound tight (rings, seen so slanted)
+            SpPt *p = &ps->p[i];
+            float rr = -logf(fx_rand(i + 190000) * 0.98f + 0.02f) * 0.3f, ang = fx_rand(i + 190100) * SP_TAU, w;
+            if (rr > 1.08f) rr = 1.08f;
+            ang -= 0.32f * sinf(2 * (ang - rr * 13.0f));
+            p->rr = rr;
+            p->ang = ang;
+            p->k = 1.4f - rr;
+            p->yo = sp_gauss(i + 190200) * 0.012f;
+            w = sp_clamp01(1 - rr * 2.6f);
+            p->sz = 1.1f * SP_K;
+            p->a = (int)(60 + 120 * fx_rand(i + 190300));
+            p->r = (int)(165 + 90 * w); p->g = (int)(185 + 40 * w); p->b = (int)(255 - 80 * w);
+        }
+        if (ps) sp_pts_draw(ps, cx, cy, R, tilt, cr, sr, spin);
     }
     for (k = 0; k < 4; k++)
     {
@@ -25859,11 +28058,20 @@ static void fx_andromeda(float t)
         const float rr = 0.35f + fx_rand(i + 190400) * 0.65f, a = fx_rand(i + 190500) * SP_TAU + spin * (1.4f - rr), x = cosf(a) * rr * R, y = sinf(a) * rr * R * tilt;
         sp_glow(cx + x * cr - y * sr, cy + x * sr + y * cr, (3 + fx_rand(i + 190600) * 4) * SP_K * 2, fx_col(80, 255, 120, 190));
     }
-    for (i = 0; i < 1800; i++)
     {
-        // the bulge's old stars
-        const float rr = fabsf(sp_gauss(i + 190700)) * 0.22f, a = fx_rand(i + 190800) * SP_TAU, x = cosf(a) * rr * R, y = sinf(a) * rr * R * 0.55f;
-        UiRect(cx + x * cr - y * sr, cy + x * sr + y * cr, 1.2f * SP_K, 1.2f * SP_K, fx_col((int)(80 + 120 * fx_rand(i + 190900)), 255, 225, 175));
+        int fresh;
+        SpPts *ps = sp_pts(190700, 1800, &fresh);
+        for (i = 0; ps && fresh && i < 1800; i++)
+        {
+            // the bulge's old stars
+            SpPt *p = &ps->p[i];
+            p->rr = fabsf(sp_gauss(i + 190700)) * 0.22f;
+            p->ang = fx_rand(i + 190800) * SP_TAU;
+            p->sz = 1.2f * SP_K;
+            p->a = (int)(80 + 120 * fx_rand(i + 190900));
+            p->r = 255; p->g = 225; p->b = 175;
+        }
+        if (ps) sp_pts_draw(ps, cx, cy, R, 0.55f, cr, sr, 0);
     }
     sp_glow(cx, cy, R * 0.34f, fx_col(170, 255, 220, 165));
     sp_glow(cx, cy, R * 0.07f, fx_col(250, 255, 250, 235));
@@ -25936,16 +28144,31 @@ static void fx_collision(float t)
     const float k = 0.5f + 0.5f * sinf(t * 0.05f), d = SP_W * (0.1f + 0.06f * k);
     SpGal a = { SP_W * 0.5f - d, SP_H * 0.5f - d * 0.25f, SP_H * 0.32f, 0.7f, 0.6f, 5.0f, t * 0.05f, 0, 1, 2, 4200, 241, { 255, 220, 170 }, { 150, 180, 255 }, { 255, 120, 190 } };
     SpGal b = { SP_W * 0.5f + d, SP_H * 0.5f + d * 0.25f, SP_H * 0.28f, 0.5f, -1.0f, -5.0f, -t * 0.05f, 0, 1, 2, 3800, 242, { 255, 225, 180 }, { 170, 190, 255 }, { 255, 120, 190 } };
-    int i, side;
+    int i;
     sp_space_bg(243, t);
-    for (side = 0; side < 2; side++)
-        for (i = 0; i < 900; i++)
+    {
+        int fresh;
+        SpPts *ps = sp_pts(244000, 1800, &fresh);   // (12-24: worked out once)
+        for (i = 0; ps && fresh && i < 1800; i++)
         {
-            // the tidal tails: two long curves of stars, thinning out
-            const float f = powf(fx_rand(i + 244000 + side * 1000), 0.8f), sg = side ? -1.0f : 1.0f;
-            const float x = SP_W * 0.5f + sg * (d + f * SP_W * 0.42f), y = SP_H * 0.5f + sg * (-SP_H * 0.05f - sinf(f * 2.4f) * SP_H * 0.32f) + sp_gauss(i + 245000) * SP_H * 0.03f * (1 + f);
-            UiRect(x, y, 1.2f * SP_K, 1.2f * SP_K, fx_col((int)(160 * (1 - f * 0.8f)), 170, 195, 255));
+            // the tidal tails: two long curves of stars, thinning out (u: how far along, v: its height)
+            const int side = i / 900, j = i % 900;
+            const float f = powf(fx_rand(j + 244000 + side * 1000), 0.8f), sg = side ? -1.0f : 1.0f;
+            SpPt *p = &ps->p[i];
+            p->u = f;
+            p->k = sg;
+            p->v = SP_H * 0.5f + sg * (-SP_H * 0.05f - sinf(f * 2.4f) * SP_H * 0.32f) + sp_gauss(j + 245000) * SP_H * 0.03f * (1 + f);
+            p->a = (int)(160 * (1 - f * 0.8f));
+            p->r = 170; p->g = 195; p->b = 255;
         }
+        if (ps)
+        {
+            sp_pts_colours(ps);
+            UiDotsBegin();
+            for (i = 0; i < 1800; i++)
+                UiDotAdd(SP_W * 0.5f + ps->p[i].k * (d + ps->p[i].u * SP_W * 0.42f), ps->p[i].v, 1.2f * SP_K, ps->p[i].col);
+        }
+    }
     sp_galaxy_draw(&a);
     sp_galaxy_draw(&b);
     for (i = 0; i < 24; i++)
@@ -25962,15 +28185,32 @@ static void fx_ring_galaxy(float t)
     SpGal core = { cx, cy, SP_H * 0.12f, tilt, rot, 0, 0, 0, 1, 0, 1600, 251, { 255, 225, 160 }, { 255, 205, 140 }, { 255, 255, 255 } };
     int i;
     sp_space_bg(252, t);
-    for (i = 0; i < 3400; i++)
     {
-        const float rr = 1 + sp_gauss(i + 251000) * 0.07f, a = fx_rand(i + 251100) * SP_TAU + spin, x = cosf(a) * rr * R, y = sinf(a) * rr * R * tilt;
-        UiRect(cx + x * cr - y * sr, cy + x * sr + y * cr, 1.3f * SP_K, 1.3f * SP_K, fx_col((int)(80 + 150 * fx_rand(i + 251200)), 150, 190, 255));
-    }
-    for (i = 0; i < 900; i++)
-    {
-        const float rr = 0.15f + fx_rand(i + 252000) * 0.8f, a = (i % 10) * SP_TAU / 10 + sp_gauss(i + 252100) * 0.06f + spin, x = cosf(a) * rr * R, y = sinf(a) * rr * R * tilt;
-        UiRect(cx + x * cr - y * sr, cy + x * sr + y * cr, 1.0f * SP_K, 1.0f * SP_K, fx_col(70, 200, 205, 240));
+        int fresh;
+        SpPts *ps = sp_pts(251000, 3400, &fresh), *sp;   // (12-24: worked out once, then only turned)
+        for (i = 0; ps && fresh && i < 3400; i++)
+        {
+            SpPt *p = &ps->p[i];
+            p->rr = 1 + sp_gauss(i + 251000) * 0.07f;
+            p->ang = fx_rand(i + 251100) * SP_TAU;
+            p->k = 1;
+            p->sz = 1.3f * SP_K;
+            p->a = (int)(80 + 150 * fx_rand(i + 251200));
+            p->r = 150; p->g = 190; p->b = 255;
+        }
+        if (ps) sp_pts_draw(ps, cx, cy, R, tilt, cr, sr, spin);
+        sp = sp_pts(252000, 900, &fresh);
+        for (i = 0; sp && fresh && i < 900; i++)
+        {
+            SpPt *p = &sp->p[i];
+            p->rr = 0.15f + fx_rand(i + 252000) * 0.8f;
+            p->ang = (i % 10) * SP_TAU / 10 + sp_gauss(i + 252100) * 0.06f;
+            p->k = 1;
+            p->sz = 1.0f * SP_K;
+            p->a = 70;
+            p->r = 200; p->g = 205; p->b = 240;
+        }
+        if (sp) sp_pts_draw(sp, cx, cy, R, tilt, cr, sr, spin);
     }
     for (i = 0; i < 50; i++)
     {
@@ -26283,6 +28523,135 @@ static void fx_nebula_photo(int k, float t)
     sp_stars(300 + k, 90, t, 0, 0, 0.45f, SP_H);
 }
 
+// ---- LAIKA Launch's grey backgrounds in the Xbox 360 dashboard's manner (proto_fondos_grises.png; in LAIKA 64 12-25):
+// their own greys (the chosen colours do not apply: no colour of theirs to change), darker towards the edges. ----
+static void grey_sky(int r0, int g0, int b0, int r1, int g1, int b1) { sp_vgrad(0, SP_H, fx_col(255, r0, g0, b0), fx_col(255, r1, g1, b1)); }
+static void grey_vignette(int a)
+{
+    UiRoundRect(0, 0, SP_W, 160, 0, fx_col(a, 0, 0, 0), fx_col(0, 0, 0, 0));
+    UiRoundRect(0, SP_H - 200, SP_W, 200, 0, fx_col(0, 0, 0, 0), fx_col(a, 0, 0, 0));
+    UiRectH(0, 0, 220, SP_H, fx_col(a, 0, 0, 0), fx_col(0, 0, 0, 0));
+    UiRectH(SP_W - 220, 0, 220, SP_H, fx_col(0, 0, 0, 0), fx_col(a, 0, 0, 0));
+}
+// A sine across the screen as one soft ribbon (its edges fade over `soft` pixels).
+static void grey_wave(float y, float amp, float len, float phase, float tilt, float thick, float soft, D3DCOLOR c)
+{
+    float pts[2 * 44], x;
+    int n = 0;
+    for (x = -40; x <= SP_W + 40 && n < 44; x += 32, n++)
+    {
+        pts[2 * n] = x;
+        pts[2 * n + 1] = y + amp * sinf(x * SP_TAU / len + phase) + amp * 0.35f * sinf(x * SP_TAU / (len * 0.47f) - phase * 1.3f) + tilt * (x - SP_W * 0.5f);
+    }
+    UiPolyline(pts, n, thick, soft, c);
+}
+// Graphite: dark grey, a wide band of light crossing slowly on a slant.
+static void fx_graphite(float t)
+{
+    const float span = SP_W + 1100, bx = fmodf(t * 55.0f, span) - 500;
+    float line[4];
+    grey_sky(58, 60, 66, 14, 15, 18);
+    sp_glow(SP_W * 0.5f, -60, 760, fx_col(46, 120, 124, 134));
+    line[0] = bx; line[1] = -80; line[2] = bx - 520; line[3] = SP_H + 80;
+    UiPolyline(line, 2, 300, 150, fx_col(20, 200, 204, 214));
+    UiPolyline(line, 2, 90, 45, fx_col(16, 230, 232, 240));
+    grey_vignette(110);
+}
+// Silver: light, soft white lights drifting, a faint grey ribbon low.
+static void fx_silver(float t)
+{
+    int k;
+    grey_sky(236, 238, 242, 178, 182, 190);
+    for (k = 0; k < 4; k++)
+    {
+        const float x = SP_W * (0.15f + 0.24f * k) + 120 * sinf(t * 0.11f + k * 1.9f), y = SP_H * (0.3f + 0.18f * (k & 1)) + 70 * sinf(t * 0.09f + k * 2.7f);
+        sp_glow(x, y, 300 + 60 * sinf(t * 0.13f + k), fx_col(70, 255, 255, 255));
+    }
+    grey_wave(SP_H * 0.64f, 34, 1500, t * 0.25f, -0.08f, 70, 40, fx_col(26, 110, 114, 124));
+    grey_wave(SP_H * 0.66f, 30, 1300, t * 0.25f + 0.8f, -0.08f, 6, 4, fx_col(60, 255, 255, 255));
+}
+// Ribbons: dark grey, ribbons of light undulating across, one bright and thin among wide faint ones.
+static void fx_ribbons(float t)
+{
+    static const float ys[5] = { 0.52f, 0.58f, 0.5f, 0.64f, 0.56f }, amps[5] = { 50, 70, 40, 84, 60 }, lens[5] = { 1500, 1800, 1200, 2100, 1650 };
+    static const float speeds[5] = { 0.22f, -0.16f, 0.3f, 0.12f, -0.26f }, thicks[5] = { 46, 90, 14, 140, 26 };
+    static const int alphas[5] = { 34, 20, 70, 12, 46 };
+    int k;
+    grey_sky(44, 46, 52, 12, 13, 16);
+    sp_glow(SP_W * 0.62f, SP_H * 0.58f, 600, fx_col(26, 150, 154, 170));
+    for (k = 0; k < 5; k++)
+        grey_wave(SP_H * ys[k], amps[k], lens[k], t * speeds[k] + k * 1.3f, -0.12f, thicks[k], thicks[k] * 0.5f, fx_col(alphas[k], 225, 228, 240));
+    grey_wave(SP_H * ys[2], amps[2], lens[2], t * speeds[2] + 2 * 1.3f, -0.12f, 3, 2, fx_col(150, 245, 246, 255));
+    grey_vignette(100);
+}
+// Halo: nearly black, a light high up breathing, rays turning slowly round it.
+static void fx_halo(float t)
+{
+    const float cx = SP_W * 0.5f, cy = SP_H * 0.16f, breath = 1.0f + 0.07f * sinf(t * 0.6f);
+    int k;
+    grey_sky(26, 27, 31, 8, 9, 11);
+    sp_glow(cx, cy, 900 * breath, fx_col(34, 120, 122, 130));
+    for (k = 0; k < 14; k++)
+    {
+        const float a = t * 0.05f + k * SP_TAU / 14, len = 620 + 120 * sinf(t * 0.3f + k);
+        float ray[4];
+        ray[0] = cx; ray[1] = cy; ray[2] = cx + cosf(a) * len; ray[3] = cy + sinf(a) * len;
+        UiPolyline(ray, 2, 44, 30, fx_col(9, 210, 212, 220));
+    }
+    sp_glow(cx, cy, 420 * breath, fx_col(80, 190, 192, 200));
+    sp_glow(cx, cy, 150 * breath, fx_col(90, 235, 236, 242));
+    grey_vignette(90);
+}
+// Steel: blue-grey, thin streaks of light gliding across, each at its own height and speed.
+static void fx_steel(float t)
+{
+    int k;
+    grey_sky(70, 78, 92, 16, 19, 26);
+    sp_glow(SP_W * 0.82f, -40, 640, fx_col(40, 110, 124, 150));
+    for (k = 0; k < 11; k++)
+    {
+        const float speed = 70 + 160 * fx_rand(k * 7 + 1), len = 260 + 520 * fx_rand(k * 7 + 2), h = 2 + 6 * fx_rand(k * 7 + 3);
+        const float y = SP_H * (0.08f + 0.86f * fx_rand(k * 7 + 4)), span = SP_W + len * 2;
+        const float x = fmodf(t * speed + span * fx_rand(k * 7 + 5), span) - len;
+        const int a = 40 + (int)(90 * fx_rand(k * 7 + 6));
+        UiRectH(x, y - h * 0.5f, len * 0.5f, h, fx_col(0, 170, 185, 210), fx_col(a, 170, 185, 210));
+        UiRectH(x + len * 0.5f, y - h * 0.5f, len * 0.5f, h, fx_col(a, 170, 185, 210), fx_col(0, 170, 185, 210));
+    }
+    grey_vignette(110);
+}
+// Pearl: light, soft diagonal stripes moving on, a brighter light at the top left.
+static void fx_pearl(float t)
+{
+    const float gap = 340, off = fmodf(t * 24.0f, gap);
+    int k;
+    grey_sky(214, 216, 222, 150, 154, 164);
+    for (k = -2; k < 8; k++)
+    {
+        const float x = k * gap + off;
+        float line[4];
+        line[0] = x; line[1] = -80; line[2] = x - 560; line[3] = SP_H + 80;
+        UiPolyline(line, 2, 120, 60, fx_col(30, 255, 255, 255));
+        UiPolyline(line, 2, 10, 6, fx_col(40, 255, 255, 255));
+    }
+    sp_glow(SP_W * 0.25f, SP_H * 0.15f, 520, fx_col(60, 255, 255, 255));
+}
+// Grey lights: mid grey, out-of-focus discs of light rising slowly.
+static void fx_grey_bokeh(float t)
+{
+    int k;
+    grey_sky(96, 98, 104, 40, 41, 45);
+    for (k = 0; k < 30; k++)
+    {
+        const float r = 14 + 58 * fx_rand(k * 5 + 1), speed = 10 + 26 * fx_rand(k * 5 + 2), span = SP_H + r * 2;
+        const float y = SP_H + r - fmodf(t * speed + span * fx_rand(k * 5 + 3), span);
+        const float x = SP_W * fx_rand(k * 5 + 4) + 30 * sinf(t * 0.2f + k);
+        const int a = 12 + (int)(36 * fx_rand(k * 5 + 5));
+        UiCircle(x, y, r, fx_col(a, 255, 255, 255));
+        UiRoundRing(x - r, y - r, r * 2, r * 2, r, 1.5f, fx_col(a + 10, 255, 255, 255));
+    }
+    grey_vignette(70);
+}
+
 // Each effect's own three colours (the gradient fx_pal walks), by BGFX_*.
 static const unsigned char s_fxDefault[BGFX_COUNT][3][3] = {
     { { 110, 190, 255 }, { 110, 190, 255 }, { 110, 190, 255 } },   // off (unused)
@@ -26385,10 +28754,17 @@ static const unsigned char s_fxDefault[BGFX_COUNT][3][3] = {
     { { 137, 83, 62 }, { 42, 72, 127 }, { 88, 65, 99 } },   // cosmic cliffs (carina)
     { { 120, 72, 47 }, { 170, 120, 150 }, { 63, 69, 45 } },   // butterfly nebula
     { { 103, 65, 46 }, { 52, 93, 105 }, { 71, 66, 98 } },   // lagoon nebula
+    { { 120, 124, 134 }, { 200, 204, 214 }, { 58, 60, 66 } },   // graphite (greys: no colour of theirs to change)
+    { { 236, 238, 242 }, { 178, 182, 190 }, { 110, 114, 124 } },   // silver
+    { { 225, 228, 240 }, { 150, 154, 170 }, { 44, 46, 52 } },   // ribbons
+    { { 190, 192, 200 }, { 120, 122, 130 }, { 26, 27, 31 } },   // halo
+    { { 170, 185, 210 }, { 110, 124, 150 }, { 70, 78, 92 } },   // steel
+    { { 214, 216, 222 }, { 255, 255, 255 }, { 150, 154, 164 } },   // pearl
+    { { 96, 98, 104 }, { 255, 255, 255 }, { 40, 41, 45 } },   // grey lights
 };
 
 // The effect chosen (s_bgEffect: BGFX_*), right after UiBackdrop.
-static void browser_effect(void)
+static void browser_effect_draw(void)
 {
     float now = UiTime(), dt = s_fxLast < 0 ? 0 : now - s_fxLast, t;
     int i, n = 0;
@@ -26534,8 +28910,23 @@ static void browser_effect(void)
     case BGFX_CARINA: fx_nebula_photo(5, t); break;
     case BGFX_BUTTERFLY: fx_nebula_photo(6, t); break;
     case BGFX_LAGOON: fx_nebula_photo(7, t); break;
+    case BGFX_GRAPHITE: fx_graphite(t); break;
+    case BGFX_SILVER: fx_silver(t); break;
+    case BGFX_RIBBONS: fx_ribbons(t); break;
+    case BGFX_HALO: fx_halo(t); break;
+    case BGFX_STEEL: fx_steel(t); break;
+    case BGFX_PEARL: fx_pearl(t); break;
+    case BGFX_GREY_BOKEH: fx_grey_bokeh(t); break;
     }
     s_fxRemap = 0;
+}
+
+// The background effect over the whole screen whatever the interface's zoom (Interface > Zoom).
+static void browser_effect(void)
+{
+    const int was = UiZoomPush(0);
+    browser_effect_draw();
+    UiZoomPush(was);
 }
 
 // ---- Screen saver (Interface > Screen saver): after Config::saverTime
@@ -30397,9 +32788,9 @@ static void home_store_card(const HomeStore *hs, float x, float y, float w, floa
 
 // The news ticker above the cards (Interface > Show news): "News" on the left in the selection's colour, then the
 // online news' titles, the Telegram group and the donations going by, right to left, round and round.
-static void home_ticker(float a)
+static void home_ticker(float a, float x0 = 64, float x1 = 1216, float y = 104)
 {
-    const float x0 = 64, x1 = 1216, y = 104, h = 32, lw = 150, cx0 = x0 + lw + 8, cw = x1 - cx0 - 8, speed = 70.0f;
+    const float h = 32, lw = 150, cx0 = x0 + lw + 8, cw = x1 - cx0 - 8, speed = 70.0f;
     std::vector<std::string> items;
     std::vector<int> kinds;   // 0 a news title, 1 Telegram, 2 donate
     float total = 0, off, xx;
@@ -30464,15 +32855,55 @@ static void home_rise(float openAt, int k)
 static int s_homeNews;
 static void home_news_icon(int k, float cx, float cy)
 {
-    // (the novelties in order: the animated avatars, the chat's emojis, the lobby, most played online, the logo and covers)
-    static const int icon[NEWS_COUNT] = { UI_ICON_PLAY, UI_ICON_FRIENDS, UI_ICON_CHAT, UI_ICON_SCANLINES, UI_ICON_CONTROLS };
+    // (3.8's novelties in order: LAIKA Online, the ranking, the menu, native 16:9, smoother)
+    static const int icon[NEWS_COUNT] = { UI_ICON_GLOBE, UI_ICON_TROPHY, UI_ICON_LAYOUT, UI_ICON_SCREEN, UI_ICON_CHART };
     menu_icon(icon[k], cx, cy, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+
+// The games fixed in this version (its card's second page): box art key, name (and its other name), what was fixed.
+struct NewsGame { const char *key, *name, *other; int fix; };
+static const NewsGame s_newsGames[] = {
+    { "NKIE", "Killer Instinct Gold", "", T_NEWSG_1 }, { "CZLE", "Ocarina of Time", "", T_NEWSG_2 },
+    { "NFXE", "Lylat Wars", "Star Fox 64", T_NEWSG_3 }, { "NALE", "Super Smash Bros.", "", T_NEWSG_4 },
+    { "NALE", "Smash Remix", "", T_NEWSG_5 }, { "NGEE", "GoldenEye 007", "", T_NEWSG_6 } };
+#define NEWS_GAMES ((int)(sizeof(s_newsGames) / sizeof(s_newsGames[0])))
+static int s_newsPage;   // the card's page: 0 what's new, 1 the games fixed (LB/RB)
+// Their box art, read once the page shows (one a frame), freed with the card (news_covers_free).
+static IDirect3DTexture9 *s_newsCover[NEWS_GAMES];
+static int s_newsCoverW[NEWS_GAMES], s_newsCoverH[NEWS_GAMES], s_newsCoverTried[NEWS_GAMES];
+static void news_covers_free(IDirect3DDevice9 *dev)
+{
+    int k;
+    for (k = 0; k < NEWS_GAMES; k++)
+    {
+        if (s_newsCover[k]) UiImageRelease(dev, s_newsCover[k]);
+        s_newsCover[k] = NULL;
+        s_newsCoverTried[k] = 0;
+    }
+}
+static IDirect3DTexture9 *news_cover(int k, int *loads)
+{
+    u8 *rgba = NULL;
+    int cw = 0, ch = 0;
+    if (s_newsCoverTried[k] || *loads <= 0 || !UiDevice()) return s_newsCover[k];
+    (*loads)--;
+    s_newsCoverTried[k] = 1;
+    if (ArtReadCoverKey(s_newsGames[k].key, ART_KIND_BOX, &rgba, &cw, &ch, NULL) && rgba && cw > 0 && ch > 0)
+    {
+        u8 *small;
+        h64_image_fit(cw, ch, 192, 268, &s_newsCoverW[k], &s_newsCoverH[k]);
+        small = h64_image_scale(rgba, cw, ch, s_newsCoverW[k], s_newsCoverH[k]);
+        if (small) s_newsCover[k] = UiImageCreate(UiDevice(), small, s_newsCoverW[k], s_newsCoverH[k]);
+        free(small);
+    }
+    free(rgba);
+    return s_newsCover[k];
 }
 
 static void home_news(float a, Laika *nlk)
 {
     static const D3DCOLOR col[NEWS_COUNT] = { D3DCOLOR_ARGB(255, 240, 200, 70), D3DCOLOR_ARGB(255, 255, 150, 70), D3DCOLOR_ARGB(255, 90, 200, 255),
-                                              D3DCOLOR_ARGB(255, 80, 200, 140), D3DCOLOR_ARGB(255, 180, 140, 255) };
+                                              D3DCOLOR_ARGB(255, 110, 220, 140), D3DCOLOR_ARGB(255, 180, 140, 255) };
     const D3DCOLOR red = D3DCOLOR_ARGB(255, 240, 70, 95), green = D3DCOLOR_ARGB(255, 80, 210, 120);
     const float x = 390, y = 16, w = 780, h = 688;
     char t[64];
@@ -30494,97 +32925,82 @@ static void home_news(float a, Laika *nlk)
     UiText(UI_BOLD, 15, bx + bw * 0.5f, y + 50, D3DCOLOR_ARGB(255, 255, 255, 255), t, UI_CENTER);
     UiText(UI_REGULAR, 16, x + 34, y + 88, UI_COL_TEXT3, Tr(T_NEWS_SUB), UI_LEFT);
     {
-        // Donations first: why (LAIKA needs them: the servers, the next updates), PayPal's address and its QR code
-        const float dy = y + 112, dh = 150, qs = 130, qx = x + w - 40 - qs, mod = qs / 33.0f;
-        char body[600];
-        int r, c2;
-        UiRoundRect(x + 24, dy, w - 48, dh, 16, D3DCOLOR_ARGB(40, 240, 70, 95), D3DCOLOR_ARGB(40, 240, 70, 95));
-        UiRoundRing(x + 24, dy, w - 48, dh, 16, 2.0f, red);
-        UiCircle(x + 62, dy + 40, 20, red);
-        menu_icon(UI_ICON_HEART, x + 62, dy + 40, D3DCOLOR_ARGB(255, 255, 255, 255));
-        UiText(UI_BOLD, 22, x + 98, dy + 30, UI_COL_TEXT, Tr(T_NEWS_DONATE_H), UI_LEFT);
-        UiTextWrap(UI_REGULAR, 15, qx - x - 112, 3, Tr(T_NEWS_DONATE), body, sizeof(body));
-        UiText(UI_REGULAR, 15, x + 98, dy + 60, UI_COL_TEXT2, body, UI_LEFT);
-        UiText(UI_BOLD, 15, x + 98, dy + 130, D3DCOLOR_ARGB(255, 255, 150, 165), DONATE_URL, UI_LEFT);
-        UiRoundRect(qx, dy + 10, qs, qs, 10, 0xFFFFFFFF, 0xFFFFFFFF);
-        for (r = 0; r < 29; r++)
-            for (c2 = 0; s_donateQr[r][c2]; c2++)
-                if (s_donateQr[r][c2] == '1') UiRect(qx + (c2 + 2) * mod, dy + 10 + (r + 2) * mod, mod, mod, D3DCOLOR_ARGB(255, 0, 0, 0));
+        // the two pages as tabs (LB/RB): what's new, the games fixed and how many
+        float tx = x + 34;
+        for (k = 0; k < 2; k++)
+        {
+            char tab[64];
+            const int on = k == s_newsPage;
+            float tw;
+            if (k) _snprintf(tab, sizeof(tab) - 1, "%s  %d", Tr(T_NEWS_TAB_2), NEWS_GAMES);
+            else _snprintf(tab, sizeof(tab) - 1, "%s", Tr(T_NEWS_TAB_1));
+            tab[sizeof(tab) - 1] = 0;
+            tw = UiTextWidth(on ? UI_BOLD : UI_REGULAR, 15, tab) + 30;
+            UiRoundRect(tx, y + 106, tw, 30, 15, on ? SEL_HI(255) : D3DCOLOR_ARGB(255, 34, 36, 48), on ? SEL_LO(255) : D3DCOLOR_ARGB(255, 34, 36, 48));
+            UiText(on ? UI_BOLD : UI_REGULAR, 15, tx + tw * 0.5f, y + 121, on ? UI_COL_TEXT : UI_COL_TEXT2, tab, UI_CENTER);
+            tx += tw + 8;
+        }
     }
+    if (s_newsPage == 0)
     {
-        // The games fixed: a check, the title, a line each
-        const float ny = y + 274, mark[6] = { x + 52, ny + 33, x + 59, ny + 41, x + 73, ny + 25 };
-        UiRoundRect(x + 24, ny, w - 48, 66, 14, (green & 0x00FFFFFF) | 0x26000000, (green & 0x00FFFFFF) | 0x26000000);
-        UiRoundRing(x + 24, ny, w - 48, 66, 14, 1.5f, green);
-        UiCircle(x + 62, ny + 33, 20, green);
-        UiPolyline(mark, 3, 4.0f, 1.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
-        UiText(UI_BOLD, 19, x + 98, ny + 16, UI_COL_TEXT, Tr(T_NEWS_NOTE_H), UI_LEFT);
+        // the novelties: each its colour, icon, title and line
+        for (k = 0, cy = y + 150; k < NEWS_SHOWN; k++, cy += 60)
         {
             char fit[200];
-            UiTextFit(UI_REGULAR, 14, w - 140, Tr(T_NEWS_NOTE), fit, sizeof(fit));
-            UiText(UI_REGULAR, 14, x + 98, ny + 38, UI_COL_TEXT2, fit, UI_LEFT);
-            UiTextFit(UI_REGULAR, 14, w - 140, Tr(T_NEWS_NOTE2), fit, sizeof(fit));
-            UiText(UI_REGULAR, 14, x + 98, ny + 55, UI_COL_TEXT2, fit, UI_LEFT);
+            UiRoundRect(x + 24, cy, w - 48, 54, 14, (col[k] & 0x00FFFFFF) | 0x22000000, (col[k] & 0x00FFFFFF) | 0x22000000);
+            UiCircle(x + 62, cy + 27, 18, col[k]);
+            home_news_icon(k, x + 62, cy + 27);
+            UiTextFit(UI_BOLD, 18, w - 140, Tr(T_NEWS_H1 + k), fit, sizeof(fit));
+            UiText(UI_BOLD, 18, x + 98, cy + 17, UI_COL_TEXT, fit, UI_LEFT);
+            UiTextFit(UI_REGULAR, 14, w - 140, Tr(T_NEWS_1 + k), fit, sizeof(fit));
+            UiText(UI_REGULAR, 14, x + 98, cy + 38, UI_COL_TEXT2, fit, UI_LEFT);
+        }
+        {
+            // Donations under them: why (LAIKA needs them: the servers, the next updates), PayPal's address and its QR code
+            const float dy = y + 460, dh = 150, qs = 130, qx = x + w - 40 - qs, mod = qs / 33.0f;
+            char body[600];
+            int r, c2;
+            UiRoundRect(x + 24, dy, w - 48, dh, 16, D3DCOLOR_ARGB(40, 240, 70, 95), D3DCOLOR_ARGB(40, 240, 70, 95));
+            UiRoundRing(x + 24, dy, w - 48, dh, 16, 2.0f, red);
+            UiCircle(x + 62, dy + 40, 20, red);
+            menu_icon(UI_ICON_HEART, x + 62, dy + 40, D3DCOLOR_ARGB(255, 255, 255, 255));
+            UiText(UI_BOLD, 22, x + 98, dy + 30, UI_COL_TEXT, Tr(T_NEWS_DONATE_H), UI_LEFT);
+            UiTextWrap(UI_REGULAR, 15, qx - x - 112, 3, Tr(T_NEWS_DONATE), body, sizeof(body));
+            UiText(UI_REGULAR, 15, x + 98, dy + 60, UI_COL_TEXT2, body, UI_LEFT);
+            UiText(UI_BOLD, 15, x + 98, dy + 130, D3DCOLOR_ARGB(255, 255, 150, 165), DONATE_URL, UI_LEFT);
+            UiRoundRect(qx, dy + 10, qs, qs, 10, 0xFFFFFFFF, 0xFFFFFFFF);
+            for (r = 0; r < 29; r++)
+                for (c2 = 0; s_donateQr[r][c2]; c2++)
+                    if (s_donateQr[r][c2] == '1') UiRect(qx + (c2 + 2) * mod, dy + 10 + (r + 2) * mod, mod, mod, D3DCOLOR_ARGB(255, 0, 0, 0));
         }
     }
-    // the novelties
-    for (k = 0, cy = y + 352; k < NEWS_SHOWN; k++, cy += 56)
+    else
     {
-        char fit[200];
-        UiRoundRect(x + 24, cy, w - 48, 50, 14, (col[k] & 0x00FFFFFF) | 0x22000000, (col[k] & 0x00FFFFFF) | 0x22000000);
-        UiCircle(x + 62, cy + 25, 18, col[k]);
-        home_news_icon(k, x + 62, cy + 25);
-        UiText(UI_BOLD, 18, x + 98, cy + 15, UI_COL_TEXT, Tr(T_NEWS_H1 + k), UI_LEFT);
+        // The games fixed: two columns, each its box art large, its name (its other name under it), what was fixed and
+        // a green "Fixed"
+        const float cw = (w - 48 - 12) / 2, ch = 148;
+        int loads = 1;
+        for (k = 0; k < NEWS_GAMES; k++)
         {
-            // a few of them by the title: the animated avatars, the chat's emojis, the team's avatar
-            static const int avs[5] = { 3, 130, 150, 170, 220 }, ems[5] = { 0, 1, 2, 3, 5 };
-            const float tx = x + 98 + UiTextWidth(UI_BOLD, 18, Tr(T_NEWS_H1 + k)) + 14;
-            int j;
-            if (k == 0) for (j = 0; j < 5; j++) online_avatar(tx + 13 + j * 30, cy + 15, 13, AVATAR3_BASE + avs[j], "");
-            if (k == 1) for (j = 0; j < 5; j++) EmojiDraw(ems[j], tx + j * 28, cy + 3, 24, D3DCOLOR_ARGB(255, 255, 255, 255));
-            if (k == 4) online_avatar(tx + 14, cy + 15, 14, AVATAR_LAIKA, "");
+            const NewsGame *g = &s_newsGames[k];
+            const float gx = x + 24 + (k % 2) * (cw + 12), gy = y + 150 + (k / 2) * (ch + 10), tx = gx + 118;
+            IDirect3DTexture9 *cover = news_cover(k, &loads);
+            char fix[300], fit[120];
+            float fw;
+            UiRoundRect(gx, gy, cw, ch, 14, (green & 0x00FFFFFF) | 0x1E000000, (green & 0x00FFFFFF) | 0x1E000000);
+            online_box(cover, s_newsCoverW[k], s_newsCoverH[k], gx + 8, gy + 7, 96, 134, 8);
+            UiTextFit(UI_BOLD, 17, cw - 130, g->name, fit, sizeof(fit));
+            UiText(UI_BOLD, 17, tx, gy + 28, UI_COL_TEXT, fit, UI_LEFT);
+            if (g->other[0]) UiText(UI_REGULAR, 13, tx, gy + 50, UI_COL_TEXT3, g->other, UI_LEFT);
+            UiTextWrap(UI_REGULAR, 14, cw - 132, 2, Tr(g->fix), fix, sizeof(fix));
+            UiText(UI_REGULAR, 14, tx, gy + (g->other[0] ? 78 : 70), UI_COL_TEXT2, fix, UI_LEFT);
+            fw = UiTextWidth(UI_BOLD, 11, Tr(T_NEWS_FIXED)) + 24;
+            UiRoundRect(tx, gy + ch - 32, fw, 22, 11, D3DCOLOR_ARGB(255, 40, 120, 60), D3DCOLOR_ARGB(255, 40, 120, 60));
+            UiText(UI_BOLD, 11, tx + fw * 0.5f, gy + ch - 21, UI_COL_TEXT, Tr(T_NEWS_FIXED), UI_CENTER);
         }
-        UiTextFit(UI_REGULAR, 14, w - 140, Tr(T_NEWS_1 + k), fit, sizeof(fit));
-        UiText(UI_REGULAR, 14, x + 98, cy + 36, UI_COL_TEXT2, fit, UI_LEFT);
-    }
-    {
-        // LAIKA Launch (under the fix, where the novelties were): its name and line, a screenshot large and three small,
-        // what it does and the QR code of its page (s_promoTex, made while it shows)
-        const D3DCOLOR blue = D3DCOLOR_ARGB(255, 90, 200, 255);
-        const float ly = y + 352, lh = 276, sx = x + 44, sy = ly + 70, bw = 320, bh = 180, tw2 = 100, th2 = 56;
-        const float rx = sx + bw + 12 + tw2 + 16, mod = 3, qs = (PROMO_QR + 4) * mod, qy = ly + 156;
-        char fit[200];
-        int r, c2;
-        UiRoundRect(x + 24, ly, w - 48, lh, 14, (blue & 0x00FFFFFF) | 0x1C000000, (blue & 0x00FFFFFF) | 0x1C000000);
-        UiRoundRing(x + 24, ly, w - 48, lh, 14, 1.5f, (blue & 0x00FFFFFF) | 0x88000000);
-        UiTextFit(UI_BOLD, 20, w - 88, Tr(T_PROMO_TITLE), fit, sizeof(fit));
-        UiText(UI_BOLD, 20, sx, ly + 24, UI_COL_TEXT, fit, UI_LEFT);
-        UiTextFit(UI_REGULAR, 14, w - 88, Tr(T_PROMO_SUB), fit, sizeof(fit));
-        UiText(UI_REGULAR, 14, sx, ly + 48, UI_COL_TEXT2, fit, UI_LEFT);
-        if (s_promoTex[0]) UiImage(s_promoTex[0], sx, sy, bw, bh, 8, D3DCOLOR_ARGB(255, 255, 255, 255));
-        UiRoundRing(sx, sy, bw, bh, 8, 1.5f, D3DCOLOR_ARGB(120, 255, 255, 255));
-        for (k = 1; k < PROMO_SHOTS; k++)
-        {
-            const float ty = sy + (k - 1) * (th2 + 6);
-            if (s_promoTex[k]) UiImage(s_promoTex[k], sx + bw + 12, ty, tw2, th2, 5, D3DCOLOR_ARGB(255, 255, 255, 255));
-            UiRoundRing(sx + bw + 12, ty, tw2, th2, 5, 1.0f, D3DCOLOR_ARGB(90, 255, 255, 255));
-        }
-        for (k = 0; k < 3; k++)
-        {
-            UiCircle(rx + 4, sy + 12 + k * 24, 4, blue);
-            UiTextFit(UI_REGULAR, 14, x + w - 40 - rx - 16, Tr(T_PROMO_1 + k), fit, sizeof(fit));
-            UiText(UI_REGULAR, 14, rx + 16, sy + 12 + k * 24, UI_COL_TEXT, fit, UI_LEFT);
-        }
-        UiRect(rx, qy, qs, qs, D3DCOLOR_ARGB(255, 255, 255, 255));
-        for (r = 0; r < PROMO_QR; r++)
-            for (c2 = 0; s_promoQr[r][c2]; c2++)
-                if (s_promoQr[r][c2] == '1') UiRect(rx + (c2 + 2) * mod, qy + (r + 2) * mod, mod, mod, D3DCOLOR_ARGB(255, 0, 0, 0));
-        UiTextFit(UI_REGULAR, 13, x + w - 40 - rx - qs - 14, Tr(T_PROMO_SCAN), fit, sizeof(fit));
-        UiText(UI_REGULAR, 13, rx + qs + 14, qy + qs * 0.5f - 10, UI_COL_TEXT3, fit, UI_LEFT);
-        UiText(UI_BOLD, 13, rx + qs + 14, qy + qs * 0.5f + 10, blue, "github.com", UI_LEFT);
     }
     UiRect(x + 24, y + h - 50, w - 48, 1, UI_COL_LINE);
-    UiFooter(x + 34, y + h - 25, Tr(T_FOOT_NEWS_PLAY));
+    UiFooter(x + 34, y + h - 25, Tr(T_FOOT_NEWS_PAGES));
     // Laika by her heart (LAIKA DONACION.gif as drawn: its own size, its frames round and round), and what she says
     {
         const int f = LAIKA_GIVE + (int)(UiTime() / LAIKA_GIVE_S) % LAIKA_GIVE_N;
@@ -30758,7 +33174,7 @@ void UiQuitLaikaDraw(IDirect3DDevice9 *dev, int open)
 // seconds, then lies down again - once a session.
 #define HOME_LAIKA_X 1100.0f
 #define HOME_LAIKA_GROUND 690.0f
-#define HOME_VIEWS 3               // the main menu's looks (Config::homeView): classic cards, a dock, a list
+#define HOME_VIEWS 4               // the main menu's looks (Config::homeView): classic cards, a dock, a list, Xbox 360
 // Laika's place in each view: by the footer (classic, list), on the dock's top edge.
 static void home_laika_place(Laika *lk, int view)
 {
@@ -30772,7 +33188,31 @@ static int s_homeAsked;
 
 // "Continue": the last game's newest save state - its slot, its picture (state<N>.thm: "H64T", width, height, RGBA rows)
 // and how long ago it was made. All from the console: no request.
-struct HomeResume { int slot; IDirect3DTexture9 *tex; int texW, texH; char ago[48]; };
+// frame: the game's last frame when it was left (main.cpp SaveResumeFrame, resume.thm), up to 960x540.
+struct HomeResume { int slot; IDirect3DTexture9 *tex; int texW, texH; IDirect3DTexture9 *frame; int frameW, frameH; char ago[48]; };
+
+// A picture written as main.cpp's state<N>.thm ("H64T", width, height, RGBA rows), at most maxW x maxH; NULL without.
+static IDirect3DTexture9 *thm_load(IDirect3DDevice9 *dev, const char *path, u32 maxW, u32 maxH, int *outW, int *outH)
+{
+    IDirect3DTexture9 *t = NULL;
+    FILE *f = fopen(path, "rb");
+    u8 head[12];
+    if (f && fread(head, 1, 12, f) == 12 && !memcmp(head, "H64T", 4))
+    {
+        u32 w, h;
+        memcpy(&w, head + 4, 4);
+        memcpy(&h, head + 8, 4);
+        if (w && h && w <= maxW && h <= maxH)
+        {
+            u8 *px = (u8 *)malloc(w * h * 4);
+            if (px && fread(px, 1, w * h * 4, f) == w * h * 4 && (t = UiImageCreate(dev, px, (int)w, (int)h)) != NULL) { *outW = (int)w; *outH = (int)h; }
+            free(px);
+        }
+    }
+    if (f) fclose(f);
+    return t;
+}
+
 static void home_resume_find(IDirect3DDevice9 *dev, const Config *c, HomeResume *r)
 {
     H64Rom rom;
@@ -30796,7 +33236,12 @@ static void home_resume_find(IDirect3DDevice9 *dev, const Config *c, HomeResume 
             r->slot = s;
         }
     }
-    if (!r->slot) return;
+    _snprintf(path, sizeof(path) - 1, "%sresume.thm", dir);
+    path[sizeof(path) - 1] = 0;
+    if (GetFileAttributesExA(path, GetFileExInfoStandard, &fa) && (r->frame = thm_load(dev, path, 1366, 768, &r->frameW, &r->frameH)) != NULL &&
+        CompareFileTime(&fa.ftLastWriteTime, &best) > 0)
+        best = fa.ftLastWriteTime;   // (left later than the newest state: "how long ago" from then)
+    if (!r->slot && !r->frame) return;
     {
         // How long ago (the file times are UTC, as the system time).
         ULARGE_INTEGER a, b;
@@ -30810,25 +33255,858 @@ static void home_resume_find(IDirect3DDevice9 *dev, const Config *c, HomeResume 
         else _snprintf(r->ago, sizeof(r->ago) - 1, Tr(T_HOME_AGO_D), mins / (24 * 60));
         r->ago[sizeof(r->ago) - 1] = 0;
     }
+    if (!r->slot) return;
     _snprintf(path, sizeof(path) - 1, "%sstate%d.thm", dir, r->slot);
     path[sizeof(path) - 1] = 0;
+    r->tex = thm_load(dev, path, 320, 240, &r->texW, &r->texH);
+}
+
+// ---- The Xbox 360 view (Config::homeView 3, proto_online_compacta_final): LAIKA Launch's own Xbox 360 home - its top
+// (LAIKA 64's logo; the network, the player, who is online; no clock, no temperatures) and its five tiles, no tabs - in
+// the places and sizes of LAUNCH's code (main.cpp draw_header, home_draw_x360), so the same zoom shows them alike: the
+// game list and the intros (all of them, one after another) on the left, the game played last in the middle, online play and the ranking on the right;
+// START opens Settings. (The tabs' code stays, never shown: s_x360OnTabs is never set.)
+enum { X360_HERO = 0, X360_LIST, X360_ONLINE, X360_STORE, X360_RANK, X360_WEEK, X360_TOP, X360_TILES };
+enum { X360_TAB_HOME = 0, X360_TABS = 6 };
+static const int s_x360TabText[X360_TABS] = { T_HOME_TAB, T_HOME_GAMES, T_HOME_DOCK_ONLINE, T_HOME_DOCK_RANKS, T_HOME_STORE, T_SETTINGS };
+static const int s_x360TabPick[X360_TABS] = { HOME_GAMES, HOME_GAMES, HOME_ONLINE, HOME_GLOBAL, HOME_STORE, HOME_SETTINGS };
+#define X360_GREEN D3DCOLOR_ARGB(255, 16, 124, 16)   // the original dashboard's tiles (LAUNCH's)
+#define X360_DIM D3DCOLOR_ARGB(255, 172, 178, 196)
+// (proto_home_center, 12-24: the last game big in the middle as LAUNCH's, three on each side - the list, LAIKA Online and
+// the store on the left, the rankings and the most played on the right)
+static const float s_x360Tile[X360_TILES][4] = { { 362, 214, 556, 360 },
+                                                 { 120, 214, 230, 112 }, { 120, 338, 230, 112 }, { 120, 462, 230, 112 },
+                                                 { 930, 214, 230, 112 }, { 930, 338, 230, 112 }, { 930, 462, 230, 112 } };
+static int s_x360Sel = X360_HERO;   // the tile chosen (kept between visits)
+static int s_x360OnTabs, s_x360TabSel;
+static float s_x360TabScroll;
+static float s_x360Ring[4];         // the white ring gliding to the tile chosen
+static int s_x360Fav;               // the favourite shown, and since when (each 4.5 s the next slides in)
+static float s_x360FavAt;
+
+// A name as the Xbox 360 shows it: lower case (the tabs) or upper case ("SEGUIR JUGANDO") - with UTF-8's Latin letters
+// with accents (C3 80..9E / A0..BE) and Cyrillic's (D0 90..AF / D0 B0..D1 8F) too; the rest as it is.
+// A picture filling a box, soft: the crop UiImageFill would show, drawn 13 times a little apart, each over the
+// ones before at 1/(n+1) (their average) - a blur without a pass of its own, within the box.
+static void x360_soft(IDirect3DTexture9 *t, float x, float y, float w, float h, float tw, float th, D3DCOLOR col, float a)
+{
+    static const float off[13][2] = { { 0, 0 }, { 4, 0 }, { -4, 0 }, { 0, 4 }, { 0, -4 }, { 3, 3 }, { -3, 3 }, { 3, -3 }, { -3, -3 },
+                                      { 6, 2 }, { -6, -2 }, { 2, -6 }, { -2, 6 } };   // (a light softening: 16 px was too blurry)
+    float u0 = 0, v0 = 0, u1 = 1, v1 = 1, du, dv;
+    int i;
+    if (tw * h > th * w) { const float k = (th * w / h) / tw; u0 = (1 - k) * 0.5f; u1 = u0 + k; }
+    else { const float k = (tw * h / w) / th; v0 = (1 - k) * 0.5f; v1 = v0 + k; }
+    du = (u1 - u0) / w;
+    dv = (v1 - v0) / h;
+    for (i = 0; i < 13; i++)
+        UiImagePart(t, x, y, w, h, u0 + off[i][0] * du, v0 + off[i][1] * dv, u1 + off[i][0] * du, v1 + off[i][1] * dv, UiAlpha(col, a / (i + 1)));
+}
+
+static void x360_case(const char *src, char *o, int size, int upper)
+{
+    int i;
+    for (i = 0; src[i] && i < size - 2; i++)
     {
-        FILE *f = fopen(path, "rb");
-        u8 head[12];
-        if (f && fread(head, 1, 12, f) == 12 && !memcmp(head, "H64T", 4))
+        const unsigned char ch = (unsigned char)src[i], n = (unsigned char)src[i + 1];
+        if (upper ? ch >= 'a' && ch <= 'z' : ch >= 'A' && ch <= 'Z') o[i] = (char)(upper ? ch - 32 : ch + 32);
+        else if (ch == 0xC3 && n)
         {
-            u32 w, h;
-            memcpy(&w, head + 4, 4);
-            memcpy(&h, head + 8, 4);
-            if (w && h && w <= 320 && h <= 240)
+            o[i++] = (char)ch;
+            o[i] = (char)(upper && n >= 0xA0 && n <= 0xBE && n != 0xB7 ? n - 32 : !upper && n >= 0x80 && n <= 0x9E && n != 0x97 ? n + 32 : n);
+        }
+        else if ((ch == 0xD0 || ch == 0xD1) && n)
+        {
+            unsigned char a = ch, b = n;
+            if (!upper && ch == 0xD0 && n >= 0x90 && n <= 0x9F) b = n + 0x20;
+            else if (!upper && ch == 0xD0 && n >= 0xA0 && n <= 0xAF) { a = 0xD1; b = n - 0x20; }
+            else if (upper && ch == 0xD0 && n >= 0xB0 && n <= 0xBF) b = n - 0x20;
+            else if (upper && ch == 0xD1 && n >= 0x80 && n <= 0x8F) { a = 0xD0; b = n + 0x20; }
+            o[i++] = (char)a;
+            o[i] = (char)b;
+        }
+        else o[i] = (char)ch;
+    }
+    o[i] = 0;
+}
+
+static void x360_arc(float cx, float cy, float r, float a0, float a1, float thick, D3DCOLOR c)
+{
+    const int n = 12;
+    int k;
+    for (k = 0; k < n; k++)
+    {
+        const float t0 = (a0 + (a1 - a0) * k / n) * 3.14159265f / 180, t1 = (a0 + (a1 - a0) * (k + 1) / n) * 3.14159265f / 180;
+        UiLine(cx + r * cosf(t0), cy + r * sinf(t0), cx + r * cosf(t1), cy + r * sinf(t1), thick, c);
+    }
+}
+
+// The network as LAUNCH's top shows it: Wi-Fi's arcs, a cable's plug, or that plug red and crossed out.
+static void x360_net(float cx, float cy, float s)
+{
+    const DWORD link = XNetGetEthernetLinkStatus();
+    const D3DCOLOR c = D3DCOLOR_ARGB(255, 225, 230, 240);
+    if (!(link & XNET_ETHERNET_LINK_ACTIVE))
+    {
+        const D3DCOLOR red = D3DCOLOR_ARGB(255, 255, 110, 110);
+        const float x = cx - s * 0.36f, y = cy - s * 0.5f;
+        UiRoundRect(x, y + s * 0.2f, s * 0.72f, s * 0.55f, s * 0.1f, red, red);
+        UiRect(x + s * 0.18f, y, s * 0.36f, s * 0.2f, red);
+        UiRect(x + s * 0.3f, y + s * 0.75f, s * 0.12f, s * 0.25f, red);
+        UiLine(cx - s * 0.6f, cy + s * 0.55f, cx + s * 0.6f, cy - s * 0.55f, 2.0f, red);
+    }
+    else if (link & XNET_ETHERNET_LINK_WIRELESS)
+    {
+        const float by = cy + s * 0.45f;
+        int k, j;
+        for (k = 1; k <= 3; k++)
+        {
+            const float rr = s * 0.75f * k / 3.0f;
+            for (j = 0; j < 6; j++)
             {
-                u8 *px = (u8 *)malloc(w * h * 4);
-                if (px && fread(px, 1, w * h * 4, f) == w * h * 4) { r->tex = UiImageCreate(dev, px, (int)w, (int)h); r->texW = (int)w; r->texH = (int)h; }
-                free(px);
+                const float a0 = 3.14159f * (1.25f + 0.5f * j / 6.0f), a1 = 3.14159f * (1.25f + 0.5f * (j + 1) / 6.0f);
+                UiLine(cx + rr * cosf(a0), by + rr * sinf(a0), cx + rr * cosf(a1), by + rr * sinf(a1), 2.0f, c);
             }
         }
-        if (f) fclose(f);
+        UiCircle(cx, by - 1, 2.0f, c);
     }
+    else
+    {
+        const float x = cx - s * 0.36f, y = cy - s * 0.5f;
+        UiRoundRect(x, y + s * 0.2f, s * 0.72f, s * 0.55f, s * 0.1f, c, c);
+        UiRect(x + s * 0.18f, y, s * 0.36f, s * 0.2f, c);
+        UiRect(x + s * 0.3f, y + s * 0.75f, s * 0.12f, s * 0.25f, c);
+    }
+}
+
+// The top: LAIKA 64's logo (centred on y 39); on the right the avatar at the edge, the name with the network at
+// its left, who is online under it.
+static void x360_header(IDirect3DDevice9 *dev, int ready)
+{
+    const D3DCOLOR green = D3DCOLOR_ARGB(255, 80, 210, 120);
+    char fit[48], t[48];
+    const float rx = UI_WIDTH - 48 - 62;
+    (void)dev;
+    UiBrand(48, 39, 26);   // LAIKA 64's logo where LAUNCH has Laika's head
+    if (OnlineRegistered()) online_avatar(UI_WIDTH - 48 - 26, 46, 26, OnlineMe()->avatar, OnlineMe()->tag);
+    else
+    {
+        UiCircle(UI_WIDTH - 48 - 26, 46, 26, D3DCOLOR_ARGB(255, 50, 56, 76));
+        menu_icon(UI_ICON_PERSON, UI_WIDTH - 48 - 26, 46, UI_COL_TEXT);
+    }
+    UiCircle(UI_WIDTH - 48 - 8, 64, 6, D3DCOLOR_ARGB(255, 11, 14, 22));
+    UiCircle(UI_WIDTH - 48 - 8, 64, 4.5f, green);
+    UiTextFit(UI_BOLD, 17, 300, OnlineRegistered() ? OnlineMe()->tag : Tr(T_HOME_PLAYER), fit, sizeof(fit));
+    {
+        // the name, the Wi-Fi before it, and the time before them (as LAUNCH's home corner, 12-25)
+        const float nw = UiTextShadowed(UI_BOLD, 17, rx, 32, UI_COL_TEXT, fit, UI_RIGHT), tw2 = UiTextWidth(UI_REGULAR, 12, "LAIKA Online") + 14;
+        SYSTEMTIME st;
+        char clock[16];
+        x360_net(rx - nw - 16, 32, 16);
+        GetLocalTime(&st);
+        _snprintf(clock, sizeof(clock) - 1, "%d:%02d", st.wHour, st.wMinute);
+        clock[sizeof(clock) - 1] = 0;
+        UiTextShadowed(UI_BOLD, 24, rx - (nw + 34 > tw2 ? nw + 34 : tw2) - 26, 43, UI_COL_TEXT, clock, UI_RIGHT);
+    }
+    if (OnlineRegistered() && ready)
+    {
+        float tw;
+        _snprintf(t, sizeof(t) - 1, Tr(T_HOME_DOCK_PLAYERS), s_home.users);
+        t[sizeof(t) - 1] = 0;
+        tw = UiTextShadowed(UI_REGULAR, 12, rx, 54, D3DCOLOR_ARGB(255, 150, 225, 160), t, UI_RIGHT);
+        UiCircle(rx - tw - 8, 54, 3.5f, green);
+    }
+    else UiText(UI_REGULAR, 12, rx, 54, UI_COL_TEXT3, "LAIKA Online", UI_RIGHT);
+}
+
+// The tabs: four at a time, centred at y 128, the chosen one white; the group glides when the four change; chevrons
+// when more are on a side.
+static void x360_tabs(void)
+{
+    float tx[X360_TABS], tw[X360_TABS], x = 0, gw, want;
+    char n[X360_TABS][48];
+    const int sel = s_x360OnTabs ? s_x360TabSel : X360_TAB_HOME;
+    const int first = sel < 3 ? 0 : sel + 1 >= X360_TABS ? X360_TABS - 4 : sel - 2, last = first + 4;
+    int k;
+    for (k = 0; k < X360_TABS; k++)
+    {
+        x360_case(Tr(s_x360TabText[k]), n[k], sizeof(n[k]), 0);
+        tx[k] = x;
+        tw[k] = UiTextWidth(UI_REGULAR, 28, n[k]);
+        x += tw[k] + 36;
+    }
+    gw = tx[last - 1] + tw[last - 1] - tx[first];
+    want = UI_WIDTH * 0.5f - gw * 0.5f - tx[first];
+    if (s_x360TabScroll == 0) s_x360TabScroll = want;   // (the first time in place, not gliding in)
+    s_x360TabScroll += (want - s_x360TabScroll) * 0.25f;
+    for (k = first; k < last; k++)
+    {
+        const float px = s_x360TabScroll + tx[k];
+        if (px < 40 || px + tw[k] > UI_WIDTH - 40) continue;
+        UiTextShadowed(UI_REGULAR, 28, px, 128, k == sel ? UI_COL_TEXT : X360_DIM, n[k], UI_LEFT);
+        if (s_x360OnTabs && k == sel) UiRect(px, 148, tw[k], 2, UI_COL_TEXT);   // (on the tabs: the chosen one underlined)
+    }
+    if (last < X360_TABS) UiTextShadowed(UI_BOLD, 24, s_x360TabScroll + tx[last - 1] + tw[last - 1] + 26, 128, X360_DIM, UI_CH_RCHEVRON, UI_CENTER);
+    if (first > 0) UiTextShadowed(UI_BOLD, 24, s_x360TabScroll + tx[first] - 26, 128, X360_DIM, UI_CH_LCHEVRON, UI_CENTER);
+}
+
+// The favourites' covers and the last game's (the list's pictures, at the covers' size) asked for; the last game's
+// bigger picture from the game too (game_pics' thread).
+static void x360_want(const std::vector<RomEntry> &roms, const Config *c)
+{
+    std::vector<const char *> want;
+    int k;
+    if (c->lastRom[0]) want.push_back(c->lastRom);
+    for (k = 0; k < (int)roms.size() && want.size() < 16; k++)
+        if (fav_is(roms[k].file)) want.push_back(roms[k].file.c_str());
+    for (k = 0; k < (int)roms.size() && want.size() < 6; k++) want.push_back(roms[k].file.c_str());   // (the list tile's six)
+    if (!want.empty()) ArtWant(&want[0], (int)want.size());
+    if (c->lastRom[0]) cine_want(c->lastRom, GPIC_SNAP);
+}
+
+// A game's cover over the whole tile (cut to it), or its name on a dark one while it has none.
+static void x360_cover(const char *path, const char *name, float x, float y, float w, float h, float a)
+{
+    const ArtView *v = view_find(path);
+    if (v && v->cover && v->coverW > 0 && v->coverH > 0)
+        UiImageFill(v->cover, x, y, w, h, 0, (float)v->coverW, (float)v->coverH, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a));
+    else
+    {
+        char fit[96];
+        UiRoundRect(x, y, w, h, 0, UiAlpha(D3DCOLOR_ARGB(255, 40, 44, 60), a), UiAlpha(D3DCOLOR_ARGB(255, 30, 33, 46), a));
+        UiTextFit(UI_BOLD, 14, w - 20, name, fit, sizeof(fit));
+        UiText(UI_BOLD, 14, x + w * 0.5f, y + h * 0.42f, UiAlpha(UI_COL_TEXT2, a), fit, UI_CENTER);
+    }
+}
+
+// The tiles: the game list (six covers: the last game, the favourites, the list's first) and the intros small on the
+// left, the game played last 16:9 in the middle, LAIKA Online and the ranking small on the right; the white ring on the
+// tile chosen.
+static void x360_draw(const std::vector<RomEntry> &roms, const Config *c, const std::string &last, const HomeResume *resume,
+                      int ready, float riseAt)
+{
+    char t[160], fit[160];
+    int k;
+    for (k = 0; k < X360_TILES; k++)
+    {
+        const float x = s_x360Tile[k][0], y = s_x360Tile[k][1], w = s_x360Tile[k][2], h = s_x360Tile[k][3];
+        const float e = ease_out((UiTime() - riseAt - k * 0.03f) / 0.28f), a = e;
+        // (12-25: the tiles' bodies as see-through as the panels - Interface > Panels' opacity -, the background and
+        // its effect behind them; their words and pictures solid)
+        const float ta = a * (0.35f + 0.65f * s_panelOp / 100.0f);
+        UiSetShift(0, (1.0f - e) * 18, e);   // (each tile rising into place a little after the one before)
+        if (k == X360_LIST)
+        {
+            // the game list: six covers in two rows (the last game, the favourites, then the list's first), "Juegos"
+            // and how many at the foot
+            int pick[6], np = 0, i, j;
+            UiRoundRect(x, y, w, h, 0, UiAlpha(D3DCOLOR_ARGB(255, 30, 34, 48), ta), UiAlpha(D3DCOLOR_ARGB(255, 24, 27, 38), ta));
+            for (i = 0; i < (int)roms.size() && np < 1 && c->lastRom[0]; i++)
+                if (!_stricmp(roms[i].file.c_str(), c->lastRom)) pick[np++] = i;
+            for (i = 0; i < (int)roms.size() && np < 6; i++)
+            {
+                for (j = 0; j < np && pick[j] != i; j++) {}
+                if (j == np && fav_is(roms[i].file)) pick[np++] = i;
+            }
+            for (i = 0; i < (int)roms.size() && np < 6; i++)
+            {
+                for (j = 0; j < np && pick[j] != i; j++) {}
+                if (j == np) pick[np++] = i;
+            }
+            for (i = 0; i < np && i < 3; i++)
+            {
+                // (one row of three: the tile is a row of three tall)
+                const float cw = (w - 8 * 4) / 3, ch = h - 34 - 14, cx = x + 8 + i * (cw + 8);
+                x360_cover(roms[pick[i]].file.c_str(), roms[pick[i]].shown.c_str(), cx, y + 10, cw, ch, a);
+            }
+            UiTextShadowed(UI_BOLD, 13, x + 10, y + h - 16, UiAlpha(UI_COL_TEXT, a), Tr(T_HOME_GAMES), UI_LEFT);
+            _snprintf(t, sizeof(t) - 1, "%d", (int)roms.size());
+            t[sizeof(t) - 1] = 0;
+            UiTextShadowed(UI_REGULAR, 13, x + w - 10, y + h - 16, UiAlpha(UI_COL_TEXT3, a), t, UI_RIGHT);
+        }
+        else if (k == X360_STORE)
+        {
+            // the store (HD packs): the dashboard's green, its symbol in the middle
+            UiRoundRect(x, y, w, h, 0, UiAlpha(D3DCOLOR_ARGB(255, 0, 160, 20), ta), UiAlpha(D3DCOLOR_ARGB(255, 0, 108, 12), ta));   // (the logo's green, 12-25)
+            UiSetScale(x + w * 0.5f, y + h * 0.42f, 1.3f);
+            menu_icon(UI_ICON_HD, x + w * 0.5f, y + h * 0.42f, UiAlpha(UI_COL_TEXT, a));
+            UiSetScale(0, 0, 1.0f);
+            UiText(UI_BOLD, 13, x + 10, y + h - 16, UiAlpha(UI_COL_TEXT, a), Tr(T_HOME_STORE), UI_LEFT);
+        }
+        else if (k == X360_HERO)
+        {
+            // the game played last: its last frame when it was left (sharp, LAIKA's own - proto_seguir_jugando_v2);
+            // without one, its picture from the game (else its cover) soft and dark behind and its cover sharp in the
+            // middle; "SEGUIR JUGANDO", its name and how long ago over a darkening at its foot
+            const ArtView *v = c->lastRom[0] ? view_find(c->lastRom) : NULL;
+            const int snap = s_cine.snap && !_stricmp(s_cine.path, c->lastRom);
+            const int cover = v && v->cover && v->coverW > 0;
+            const float hh = h, hy = y;   // (its picture over the whole tile, cut to it - proto_home_center 12-24)
+            UiRoundRect(x, y, w, h, 0, UiAlpha(D3DCOLOR_ARGB(255, 30, 34, 48), ta), UiAlpha(D3DCOLOR_ARGB(255, 22, 25, 36), ta));
+            if (!last.empty())
+            {
+                if (resume->frame) UiImageFill(resume->frame, x, hy, w, hh, 0, (float)resume->frameW, (float)resume->frameH, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a));
+                else
+                {
+                    const D3DCOLOR white = D3DCOLOR_ARGB(255, 255, 255, 255);
+                    if (cover) x360_soft(v->cover, x, hy, w, hh, (float)v->coverW, (float)v->coverH, white, a);
+                    else if (resume->tex) x360_soft(resume->tex, x, hy, w, hh, (float)resume->texW, (float)resume->texH, white, a);
+                    if (snap)
+                    {
+                        const float f = (UiTime() - s_cine.at) / CINE_FADE;
+                        x360_soft(s_cine.snap, x, hy, w, hh, (float)s_cine.sw, (float)s_cine.sh, white, a * (f > 1 ? 1.0f : f));
+                    }
+                    UiRoundRect(x, hy, w, hh, 0, UiAlpha(D3DCOLOR_ARGB(120, 8, 10, 16), a), UiAlpha(D3DCOLOR_ARGB(120, 8, 10, 16), a));
+                    if (cover)
+                    {
+                        // the box sharp, centred above the texts
+                        float ch = hh - 120, cw = ch * v->coverW / v->coverH;
+                        if (cw > w - 60) { cw = w - 60; ch = cw * v->coverH / v->coverW; }
+                        UiShadow(x + (w - cw) * 0.5f, hy + 18, cw, ch, 4, 14, UiAlpha(D3DCOLOR_ARGB(170, 0, 0, 0), a));
+                        UiImage(v->cover, x + (w - cw) * 0.5f, hy + 18, cw, ch, 4, UiAlpha(white, a));
+                    }
+                }
+                UiRoundRect(x, hy + hh * 0.45f, w, hh * 0.55f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), UiAlpha(D3DCOLOR_ARGB(225, 0, 0, 0), a));
+                x360_case(Tr(T_HOME_CONTINUE), t, sizeof(t), 1);
+                UiTextShadowed(UI_BOLD, 12, x + 20, hy + hh - 84, UiAlpha(D3DCOLOR_ARGB(255, 220, 224, 232), a), t, UI_LEFT);
+                UiTextFit(UI_BOLD, 30, w - 40, last.c_str(), fit, sizeof(fit));
+                UiTextShadowed(UI_BOLD, 30, x + 20, hy + hh - 54, UiAlpha(UI_COL_TEXT, a), fit, UI_LEFT);
+                if (resume->ago[0]) UiTextShadowed(UI_REGULAR, 14, x + 20, hy + hh - 26, UiAlpha(D3DCOLOR_ARGB(255, 220, 224, 232), a), resume->ago, UI_LEFT);
+                {
+                    // "A Play" in a white pill at its foot on the right
+                    const float pw = UiTextWidth(UI_BOLD, 14, Tr(T_DET_PLAY)) + 46, px = x + w - 18 - pw, py = hy + hh - 44;
+                    UiRoundRect(px, py, pw, 30, 15, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a), UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a));
+                    UiCircle(px + 16, py + 15, 10, UiAlpha(D3DCOLOR_ARGB(255, 76, 175, 80), a));
+                    UiText(UI_BOLD, 11, px + 16, py + 15, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a), "A", UI_CENTER);
+                    UiText(UI_BOLD, 14, px + 32, py + 15, UiAlpha(D3DCOLOR_ARGB(255, 20, 24, 32), a), Tr(T_DET_PLAY), UI_LEFT);
+                }
+            }
+            else
+            {
+                // no game played yet: the list's way in
+                UiTextShadowed(UI_BOLD, 30, x + 20, hy + hh - 54, UiAlpha(UI_COL_TEXT, a), Tr(T_HOME_GAMES), UI_LEFT);
+                _snprintf(t, sizeof(t) - 1, "%d", (int)roms.size());
+                t[sizeof(t) - 1] = 0;
+                UiTextShadowed(UI_REGULAR, 14, x + 20, hy + hh - 26, UiAlpha(D3DCOLOR_ARGB(255, 220, 224, 232), a), t, UI_LEFT);
+            }
+        }
+        else if (k == X360_ONLINE)
+        {
+            // LAIKA Online (LAUNCH's Inicio card): two people in thin lines, how many are on big, "LAIKA Online" at the
+            // foot; a small pink dot when messages wait
+            const float ix = x + w - 40, iy = y + 34;
+            const D3DCOLOR wc = UiAlpha(UI_COL_TEXT, a);
+            // (12-25: the logo's blue; on it the white ring breathes - x360_draw's end)
+            UiRoundRect(x, y, w, h, 0, UiAlpha(D3DCOLOR_ARGB(255, 0, 72, 230), ta), UiAlpha(D3DCOLOR_ARGB(255, 0, 44, 160), ta));
+            UiRoundRing(ix - 18, iy - 18, 18, 18, 9, 2, wc);   // (the front one: its head and shoulders)
+            x360_arc(ix - 9, iy + 22, 17, 200, 340, 2, wc);
+            UiRoundRing(ix + 6, iy - 13, 14, 14, 7, 2, wc);    // (the one behind)
+            x360_arc(ix + 14, iy + 15, 13, 225, 330, 2, wc);
+            if (ready && s_home.unread > 0) UiCircle(x + 16, y + 16, 4, UiAlpha(D3DCOLOR_ARGB(255, 255, 92, 130), a));
+            if (OnlineRegistered() && ready)
+            {
+                float nw;
+                _snprintf(t, sizeof(t) - 1, "%d", s_home.users);
+                t[sizeof(t) - 1] = 0;
+                nw = UiText(UI_REGULAR, 34, x + 14, y + h - 50, wc, t, UI_LEFT);
+                UiText(UI_REGULAR, 13, x + 22 + nw, y + h - 46, UiAlpha(D3DCOLOR_ARGB(255, 150, 225, 160), a), Tr(T_HOME_X_ONLINE), UI_LEFT);
+            }
+            else UiText(UI_REGULAR, 13, x + 14, y + h - 50, UiAlpha(UI_COL_TEXT3, a), OnlineRegistered() ? UI_CH_ELLIPSIS : Tr(T_HOME_DOCK_ONLINE), UI_LEFT);
+            UiText(UI_REGULAR, 13, x + 14, y + h - 18, UiAlpha(UI_COL_TEXT3, a), "LAIKA Online", UI_LEFT);
+        }
+        else
+        {
+            // the rankings, one under the other: all time (gold), this week (blue), the most played this week
+            // (purple): this player's place big (the most played: the first game), its symbol in the top right
+            static const D3DCOLOR top[3] = { D3DCOLOR_ARGB(255, 64, 46, 14), D3DCOLOR_ARGB(255, 20, 46, 72), D3DCOLOR_ARGB(255, 54, 28, 64) };
+            static const D3DCOLOR bot[3] = { D3DCOLOR_ARGB(255, 48, 34, 10), D3DCOLOR_ARGB(255, 16, 34, 56), D3DCOLOR_ARGB(255, 40, 20, 48) };
+            static const int labels[3] = { T_HOME_GLOBAL, T_HOME_RANKING, T_TOP_MENU };
+            static const unsigned char icons[3] = { UI_ICON_TROPHY, UI_ICON_CLOCK, UI_ICON_TROPHY };
+            const int r = k - X360_RANK;
+            UiRoundRect(x, y, w, h, 0, UiAlpha(top[r], ta), UiAlpha(bot[r], ta));
+            UiSetScale(x + w - 30, y + 30, 1.1f);
+            menu_icon(icons[r], x + w - 30, y + 30, UiAlpha(r == 1 ? D3DCOLOR_ARGB(255, 150, 210, 255) : D3DCOLOR_ARGB(255, 255, 196, 70), a));
+            UiSetScale(0, 0, 1.0f);
+            if (r == 2)
+            {
+                // the most played: "#1" and its name
+                if (!s_home.top.empty())
+                {
+                    float nw = UiText(UI_BOLD, 26, x + 14, y + h - 50, UiAlpha(D3DCOLOR_ARGB(255, 255, 205, 90), a), "#1", UI_LEFT);
+                    UiTextFit(UI_REGULAR, 13, w - 40 - nw, s_home.top[0].game.c_str(), fit, sizeof(fit));
+                    UiText(UI_REGULAR, 13, x + 22 + nw, y + h - 48, UiAlpha(UI_COL_TEXT2, a), fit, UI_LEFT);
+                }
+                else UiText(UI_REGULAR, 26, x + 14, y + h - 50, UiAlpha(UI_COL_TEXT, a), ready ? "-" : UI_CH_ELLIPSIS, UI_LEFT);
+            }
+            else
+            {
+                const int place = r == 0 ? s_home.myRank : s_home.week.myPos;
+                if (place > 0) _snprintf(t, sizeof(t) - 1, "#%d", place);
+                else _snprintf(t, sizeof(t) - 1, "%s", ready ? "-" : UI_CH_ELLIPSIS);
+                t[sizeof(t) - 1] = 0;
+                UiText(UI_REGULAR, 34, x + 14, y + h - 50, UiAlpha(UI_COL_TEXT, a), t, UI_LEFT);
+            }
+            UiTextFit(UI_REGULAR, 13, w - 28, Tr(labels[r]), fit, sizeof(fit));
+            UiText(UI_REGULAR, 13, x + 14, y + h - 16, UiAlpha(D3DCOLOR_ARGB(255, 215, 224, 240), a), fit, UI_LEFT);
+        }
+    }
+    UiSetShift(0, 0, 1.0f);
+    if (!s_x360OnTabs)
+    {
+        // the white ring (LAUNCH's tile_ring) gliding to the tile chosen
+        const float *w = s_x360Tile[s_x360Sel];
+        if (s_x360Ring[2] <= 0) memcpy(s_x360Ring, w, sizeof(s_x360Ring));
+        for (k = 0; k < 4; k++) s_x360Ring[k] += (w[k] - s_x360Ring[k]) * 0.3f;
+        {
+            // (12-25: as the edges are set - Interface > Edges: their colour, opacity, width and glow; LAIKA Online's no
+            // longer breathing, user 12-25)
+            const float o = 7.0f;
+            const float thick = 2.0f + s_edgeWidth, op = s_edgeOp / 100.0f, now = UiTime();
+            int rr = 255, gg = 255, bb = 255;
+            if (s_edgeCustom) { rr = s_edgeRgb[0]; gg = s_edgeRgb[1]; bb = s_edgeRgb[2]; }
+            if (s_edgeGlow == 5)
+            {
+                // rainbow: its colour going round
+                const float hh = fmodf(now * 0.25f, 1.0f) * 6.0f, f = hh - floorf(hh);
+                const int seg = (int)hh, up = (int)(255 * f), dn = 255 - up;
+                rr = seg == 0 || seg == 5 ? 255 : seg == 1 ? dn : seg == 4 ? up : 0;
+                gg = seg == 0 ? up : seg == 1 || seg == 2 ? 255 : seg == 3 ? dn : 0;
+                bb = seg == 2 ? up : seg == 3 || seg == 4 ? 255 : seg == 5 ? dn : 0;
+            }
+            if (s_edgeGlow != 2 && op > 0)
+            {
+                // the glow round it: pulsing (and its kin), or steady
+                // (12-25: rings outside the ring only - a soft filled box covered the whole tile, user 12-25)
+                const float pulse = s_edgeGlow == 1 ? 0.7f : 0.35f + 0.65f * (0.5f + 0.5f * sinf(now * 3.0f));
+                int g;
+                for (g = 1; g <= 12; g++)
+                {
+                    const float f = 1.0f - g / 13.0f, gx = s_x360Ring[0] - o - g, gy = s_x360Ring[1] - o - g;
+                    UiRoundRing(gx, gy, s_x360Ring[2] + 2 * (o + g), s_x360Ring[3] + 2 * (o + g), 3.0f + g, 1.5f,
+                                D3DCOLOR_ARGB((int)(70 * pulse * op * f * f), rr, gg, bb));
+                }
+            }
+            UiRoundRing(s_x360Ring[0] - o, s_x360Ring[1] - o, s_x360Ring[2] + 2 * o, s_x360Ring[3] + 2 * o, 3, thick, D3DCOLOR_ARGB((int)(255 * op), rr, gg, bb));
+        }
+    }
+}
+
+// ---- START on the home (2026-12-24): LAIKA Launch's START panel (its design M2) brought over - the time and the
+// console's temperatures; the music in one card (the track, on or off, the volume); Do not disturb (no LAIKA Online
+// notices); Interface (Settings' own page), Files (the explorer, after its warning), Settings; turning off or
+// restarting; LAIKA Online's state at its foot (where LAUNCH shows its FTP). Over the home, sliding in from the right. ----
+extern "C" VOID __stdcall HalReturnToFirmware(DWORD routine);   // 1: restart, 5: power down
+enum { QK_MUSIC = 0, QK_DND, QK_UI, QK_FILES, QK_SETTINGS, QK_POWER, QK_COUNT };
+#define QK_ACTIONS QK_FILES   // the rows after the line: they open something
+enum { QP_OFF = 0, QP_REBOOT, QP_RELAUNCH, QP_COUNT };
+enum { QA_NONE = 0, QA_SETTINGS, QA_UI, QA_FILES };
+static int s_qkOpen, s_qkSel, s_qkPower, s_qkPowerSel;
+static float s_qkAt;
+static int s_qkNotifyWas = 7, s_qkMusicWas = 0;   // what Do not disturb and the music's switch put back
+
+static float qk_pulse(void) { return 0.25f + 0.75f * (0.5f + 0.5f * sinf(UiTime() * 4.0f)); }
+static D3DCOLOR qk_hi(float a) { return (UI_COL_ACCENT & 0x00FFFFFF) | ((D3DCOLOR)(int)(a < 0 ? 0 : a > 255 ? 255 : a) << 24); }
+static D3DCOLOR qk_lo(float a)
+{
+    const D3DCOLOR c = UI_COL_ACCENT;
+    return D3DCOLOR_ARGB((int)(a < 0 ? 0 : a > 255 ? 255 : a), ((c >> 16) & 255) * 3 / 4, ((c >> 8) & 255) * 5 / 6, (c & 255) * 15 / 16);
+}
+static void qk_glow(float x, float y, float w, float h, float r, float a)
+{
+    UiShadow(x - 2, y - 2, w + 4, h + 4, r + 2, 34, qk_lo(150 * a));
+    UiShadow(x, y, w, h, r, 14, qk_lo(150 * a));
+}
+static void qk_tri(float cx, float cy, float s, D3DCOLOR c) { UiStrip(cx - s * 0.4f, cy - s * 0.5f, cy + s * 0.5f, cx + s * 0.5f, cy, cy, c, c); }
+static void qk_switch(float right, float cy, int on, int sel)
+{
+    const float w = 46, h = 24, x = right - w, r = h * 0.5f;
+    if (on) UiRoundRect(x, cy - r, w, h, r, qk_hi(255), qk_lo(255));
+    else UiRoundRect(x, cy - r, w, h, r, D3DCOLOR_ARGB(40, 255, 255, 255), D3DCOLOR_ARGB(25, 255, 255, 255));
+    UiRoundRing(x, cy - r, w, h, r, 1.5f, on ? qk_hi(255) : D3DCOLOR_ARGB(sel ? 230 : 150, 255, 255, 255));
+    UiCircle(on ? x + w - r : x + r, cy, r - 4, 0xFFFFFFFF);
+}
+static void qk_sel_band(float x, float y, float w, float h)
+{
+    qk_glow(x, y, w, h, 12, qk_pulse());
+    UiRoundRect(x, y, w, h, 12, qk_lo(60), qk_lo(38));
+    UiRoundRing(x, y, w, h, 12, 2.0f, qk_hi(255 * qk_pulse()));
+}
+static int qk_dnd(const Config *c) { return !(c->notify & 7); }
+static void qk_save(const Config *c);   // (below)
+
+// ---- START > Interfaz (LAIKA Launch's design B1, kept to what is changed often): in the panel's place, B back to it;
+// the background (its effect, a picture of one's own, its speed, how dark the picture) and the start and views (the
+// screen LAIKA opens on, the zoom, views locked, buttons hidden, the news), each changed by Settings' own page (its
+// input on hidden menus: the same as there) and its value read from the settings; the screen's veil lifted meanwhile,
+// the change showing behind at once. ----
+// (12-25: the effect's strength, and the panels and edges - their opacity, the edges' opacity, width and glow - added)
+enum { QU_FX = 0, QU_FXOP, QU_WALL, QU_SPEED, QU_DIM, QU_PANEL, QU_EDGEOP, QU_EDGEW, QU_GLOW, QU_START, QU_ZOOM, QU_LOCK, QU_HINTS, QU_NEWS, QU_COUNT };
+static int s_qkUi, s_qkUiSel;
+static float s_qkUiScroll;
+static UiMenu s_quIf, s_quFx, s_quWall, s_quEdge;   // the pages whose rows these are (built when Interfaz opens)
+static const int s_quIfRow[QU_COUNT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, I_STARTSCREEN, I_UIZOOM, I_VIEWLOCK, I_HINTS, I_SHOWNEWS };
+
+static void quick_ui_open(Config *c)
+{
+    const int was = s_browser, wasIf = s_interfacePage;
+    s_browser = 1;                 // (the list's own rows: start screen, views locked...)
+    settings_interface(&s_quIf, c);
+    settings_fx(&s_quFx, c);
+    settings_wall(&s_quWall, c);   // (the wallpapers' folder read again)
+    settings_borders(&s_quEdge, c);
+    s_browser = was;
+    s_interfacePage = wasIf;
+    s_qkUi = 1;
+    s_qkUiSel = 0;
+    s_qkUiScroll = 0;
+    xb_audio_ui_sound(XB_SFX_OPEN);
+}
+
+// A row changed: left / right (A on a switch: as right). Its page's own handler does it.
+static void quick_ui_change(Config *c, int dir)
+{
+    const WORD key = dir < 0 ? XINPUT_GAMEPAD_DPAD_LEFT : XINPUT_GAMEPAD_DPAD_RIGHT;
+    const int was = s_browser, wasIf = s_interfacePage;
+    if (s_qkUiSel == QU_WALL && !UiWallpaperCount()) { xb_audio_ui_sound(XB_SFX_ERROR); return; }   // (no pictures: its hint says so)
+    s_browser = 1;
+    if (s_qkUiSel == QU_FX || s_qkUiSel == QU_SPEED || s_qkUiSel == QU_FXOP)
+    {
+        s_quFx.sel = s_qkUiSel == QU_FX ? FXP_EFFECT : s_qkUiSel == QU_FXOP ? FXP_OPACITY : FXP_SPEED;
+        fx_input(&s_quFx, c, key);
+    }
+    else if (s_qkUiSel >= QU_PANEL && s_qkUiSel <= QU_GLOW)
+    {
+        s_quEdge.sel = s_qkUiSel == QU_PANEL ? BP_PANEL : s_qkUiSel == QU_EDGEOP ? BP_OPACITY : s_qkUiSel == QU_EDGEW ? BP_WIDTH : BP_GLOW;
+        border_input(&s_quEdge, c, key);
+    }
+    else if (s_qkUiSel == QU_WALL || s_qkUiSel == QU_DIM) { s_quWall.sel = s_qkUiSel == QU_WALL ? WP_PICTURE : WP_DIM; wall_input(&s_quWall, c, key); }
+    else
+    {
+        s_interfacePage = 1;   // (its rows' handler reads it as that page)
+        s_quIf.sel = s_quIfRow[s_qkUiSel];
+        interface_input(&s_quIf, c, key);
+    }
+    s_browser = was;
+    s_interfacePage = wasIf;
+    qk_save(c);
+    xb_audio_ui_sound(XB_SFX_VALUE_UP);
+}
+
+// Interfaz's buttons: B back to the panel, START closes it all.
+static void quick_ui_input(Config *c, WORD b)
+{
+    if (b & XINPUT_GAMEPAD_B) { s_qkUi = 0; xb_audio_ui_sound(XB_SFX_BACK); return; }
+    if (b & XINPUT_GAMEPAD_START) { s_qkUi = s_qkOpen = 0; xb_audio_ui_sound(XB_SFX_BACK); return; }
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN) { s_qkUiSel = (s_qkUiSel + 1) % QU_COUNT; xb_audio_ui_sound(XB_SFX_MOVE); }
+    if (b & XINPUT_GAMEPAD_DPAD_UP) { s_qkUiSel = (s_qkUiSel + QU_COUNT - 1) % QU_COUNT; xb_audio_ui_sound(XB_SFX_MOVE); }
+    if (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) quick_ui_change(c, (b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1);
+    else if (b & XINPUT_GAMEPAD_A) quick_ui_change(c, 1);
+}
+
+static int qu_switch(int r) { return r == QU_LOCK || r == QU_HINTS || r == QU_NEWS; }
+
+static void quick_ui_draw(const Config *c, float x, float y, float w)
+{
+    const float rowH = 46, headH = 30, top = y + 66, X = x + 10, Wd = w - 20, maxH = 560;
+    const D3DCOLOR dim = D3DCOLOR_ARGB(255, 112, 116, 132);
+    static const int names[QU_COUNT] = { T_BG_EFFECT, T_QU_FXOP, T_WALLPAPERS, T_QU_SPEED, T_QU_DIM, T_PANEL_OPACITY, T_BORDER_OPACITY, T_BORDER_WIDTH,
+                                         T_BORDER_GLOW, T_START_SCREEN, T_UI_ZOOM, T_VIEW_LOCK, T_HIDE_HINTS, T_SHOW_NEWS };
+    static const unsigned char icons[QU_COUNT] = { UI_ICON_SUN, UI_ICON_SLIDERS, UI_ICON_FRAME, UI_ICON_SLIDERS, UI_ICON_EYE, UI_ICON_LAYOUT,
+                                                   UI_ICON_FRAME, UI_ICON_FRAME, UI_ICON_SUN, UI_ICON_PLAY, UI_ICON_SCREEN, UI_ICON_LAYOUT,
+                                                   UI_ICON_CONTROLS, UI_ICON_INFO };
+    static const int heads[3] = { T_QU_H_BG, T_QU_H_PANELS, T_QU_H_HOME };
+    const int pics = UiWallpaperCount();
+    float rowY[QU_COUNT], contentH = 0, h, view, want;
+    char v[128], fit[128];
+    int i;
+    for (i = 0; i < QU_COUNT; i++)
+    {
+        if (i == 0 || i == QU_PANEL || i == QU_START) contentH += headH;
+        rowY[i] = contentH;
+        contentH += rowH;
+    }
+    h = 66 + contentH + 12;
+    if (h > maxH) h = maxH;
+    view = h - 66 - 12;
+    // the chosen row kept in view (its heading too at the top)
+    want = s_qkUiScroll;
+    if (rowY[s_qkUiSel] - headH < want) want = rowY[s_qkUiSel] - headH;
+    if (rowY[s_qkUiSel] + rowH > want + view) want = rowY[s_qkUiSel] + rowH - view;
+    if (want < 0) want = 0;
+    if (want > contentH - view) want = contentH - view > 0 ? contentH - view : 0;
+    s_qkUiScroll += (want - s_qkUiScroll) * 0.3f;
+    UiPanel(x, y, w, h, 20);
+    UiStrip(x + 30 - 6, y + 32, y + 32, x + 30 + 4.8f, y + 32 - 6, y + 32 + 6, UI_COL_TEXT, UI_COL_TEXT);   // (back)
+    UiText(UI_BOLD, 24, x + 46, y + 32, UI_COL_TEXT, Tr(T_INTERFACE), UI_LEFT);
+    UiText(UI_REGULAR, 13, x + w - 24, y + 32, dim, Tr(T_QU_BACK), UI_RIGHT);
+    UiRect(x + 18, y + 58, w - 36, 1, D3DCOLOR_ARGB(26, 255, 255, 255));
+    UiClip(x, top, w, view);
+    for (i = 0; i < QU_COUNT; i++)
+    {
+        const int sel = i == s_qkUiSel;
+        const float ry = top + rowY[i] - s_qkUiScroll, cy = ry + rowH * 0.5f, r = X + Wd - 14;
+        const int hint = i == QU_WALL && !pics;   // (no pictures: where to put them, under its name)
+        if (i == 0 || i == QU_PANEL || i == QU_START)
+        {
+            const int k = i == 0 ? 0 : i == QU_PANEL ? 1 : 2;
+            char hd[64];
+            if (k) UiRect(X + 10, ry - headH + 4, Wd - 20, 1, D3DCOLOR_ARGB(26, 255, 255, 255));
+            x360_case(Tr(heads[k]), hd, (int)sizeof(hd), 1);
+            UiText(UI_BOLD, 11, X + 14, ry - headH * 0.5f + 2, dim, hd, UI_LEFT);
+        }
+        if (ry + rowH < top - 4 || ry > top + view + 4) continue;
+        if (sel) qk_sel_band(X, ry + 3, Wd, rowH - 6);
+        menu_icon(icons[i], X + 22, cy, sel ? UI_COL_TEXT : dim);
+        UiTextFit(sel ? UI_BOLD : UI_REGULAR, 17, Wd - 200, Tr(names[i]), fit, sizeof(fit));
+        UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, hint ? cy - 8 : cy, sel ? UI_COL_TEXT : dim, fit, UI_LEFT);
+        if (hint)
+        {
+            UiTextFit(UI_REGULAR, 11, Wd - 60, Tr(T_WALL_HINT), fit, sizeof(fit));
+            UiText(UI_REGULAR, 11, X + 46, cy + 11, dim, fit, UI_LEFT);
+        }
+        if (qu_switch(i))
+        {
+            qk_switch(r, cy, i == QU_LOCK ? c->viewLock : i == QU_HINTS ? c->hideHints : c->showNews, sel);
+            continue;
+        }
+        if (i == QU_SPEED || i == QU_DIM || i == QU_FXOP || i == QU_PANEL || i == QU_EDGEOP)
+        {
+            // a bar and its value
+            const int val = i == QU_SPEED ? c->fxSpeed : i == QU_DIM ? c->wallDim : i == QU_FXOP ? c->fxOpacity : i == QU_PANEL ? c->panelOpacity : c->borderOpacity;
+            const float level = i == QU_SPEED ? (c->fxSpeed - 25) / 275.0f : i == QU_DIM ? c->wallDim / 80.0f : i == QU_FXOP ? (c->fxOpacity - 10) / 190.0f :
+                                i == QU_PANEL ? (c->panelOpacity - 20) / 80.0f : (c->borderOpacity - 30) / 70.0f, bx = r - 118, bw = 64;
+            _snprintf(v, sizeof(v) - 1, "%d%%", val);
+            v[sizeof(v) - 1] = 0;
+            UiRect(bx, cy - 2, bw, 4, D3DCOLOR_ARGB(50, 255, 255, 255));
+            UiRect(bx, cy - 2, bw * (level < 0 ? 0 : level > 1 ? 1 : level), 4, sel ? UI_COL_TEXT : qk_hi(255));
+            UiText(UI_REGULAR, 13, bx + bw + 10, cy, sel ? UI_COL_TEXT : dim, v, UI_LEFT);
+            continue;
+        }
+        {
+            // the value, small, between its arrows
+            float vw;
+            if (i == QU_FX) _snprintf(v, sizeof(v) - 1, "%s", Tr(s_fxLabels[c->bgEffect >= 0 && c->bgEffect < BGFX_COUNT ? c->bgEffect : 0]));
+            else if (i == QU_WALL)
+            {
+                if (!pics) _snprintf(v, sizeof(v) - 1, "%s", Tr(T_WALL_NONE_FOUND));
+                else
+                {
+                    wall_choice_text(c, v, sizeof(v), 150);
+                    if (!strncmp(v, "< ", 2)) memmove(v, v + 2, strlen(v + 2) + 1);
+                    if (strlen(v) >= 2 && !strcmp(v + strlen(v) - 2, " >")) v[strlen(v) - 2] = 0;
+                }
+            }
+            else if (i == QU_START) _snprintf(v, sizeof(v) - 1, "%s", Tr(s_startScreenLabels[c->startScreen >= 0 && c->startScreen < 3 ? c->startScreen : 0]));
+            else if (i == QU_EDGEW) _snprintf(v, sizeof(v) - 1, "%d px", c->borderWidth >= 0 && c->borderWidth <= 4 ? c->borderWidth : 1);
+            else if (i == QU_GLOW) _snprintf(v, sizeof(v) - 1, "%s", Tr(s_glowLabels[c->borderGlow >= 0 && c->borderGlow < GLOW_COUNT ? c->borderGlow : 0]));
+            else _snprintf(v, sizeof(v) - 1, "%d %%", c->uiZoom);
+            v[sizeof(v) - 1] = 0;
+            UiTextFit(UI_REGULAR, 14, 150, v, fit, sizeof(fit));
+            qk_tri(r - 4, cy, 8, sel ? UI_COL_TEXT : dim);
+            vw = UiText(UI_REGULAR, 14, r - 18, cy, sel ? UI_COL_TEXT : dim, fit, UI_RIGHT);
+            UiStrip(r - 30 - vw - 4, cy, cy, r - 30 - vw + 3.2f, cy - 4, cy + 4, sel ? UI_COL_TEXT : dim, sel ? UI_COL_TEXT : dim);
+        }
+    }
+    UiClip(0, 0, 0, 0);
+}
+
+static void qk_save(const Config *c) { if (s_hookPath) ConfigWriteMenuKeys(c, s_hookPath, 1); }
+
+static void quick_open(void)
+{
+    s_qkOpen = 1;
+    s_qkPower = 0;
+    s_qkUi = 0;
+    s_qkSel = QK_MUSIC;
+    s_qkAt = UiTime();
+    xb_audio_ui_sound(XB_SFX_OPEN);
+}
+
+// Leaving LAIKA 64 for good (the console off or restarted, or LAIKA 64 again): the settings kept first.
+static void quick_leave(IDirect3DDevice9 *dev, const Config *c, int what)
+{
+    qk_save(c);
+    xb_audio_music_stop();
+    UiImageFlush(dev);
+    if (what == QP_RELAUNCH) { H64_INFO("[menu] START: LAIKA 64 again"); XLaunchNewImage("game:\\default.xex", 0); }
+    else if (what == QP_REBOOT) { H64_INFO("[menu] START: console restart"); HalReturnToFirmware(1); }
+    else { H64_INFO("[menu] START: console off"); HalReturnToFirmware(5); }
+}
+
+// The panel's buttons (it is open): what the home is to open next (QA_*), or QA_NONE.
+static int quick_input(IDirect3DDevice9 *dev, Config *c, WORD b)
+{
+    if (s_qkUi) { quick_ui_input(c, b); return QA_NONE; }
+    if (s_qkPower)
+    {
+        if (b & XINPUT_GAMEPAD_B) { s_qkPower = 0; xb_audio_ui_sound(XB_SFX_BACK); return QA_NONE; }
+        if (b & XINPUT_GAMEPAD_START) { s_qkPower = s_qkOpen = 0; xb_audio_ui_sound(XB_SFX_BACK); return QA_NONE; }
+        if (b & XINPUT_GAMEPAD_DPAD_DOWN) { s_qkPowerSel = (s_qkPowerSel + 1) % QP_COUNT; xb_audio_ui_sound(XB_SFX_MOVE); }
+        if (b & XINPUT_GAMEPAD_DPAD_UP) { s_qkPowerSel = (s_qkPowerSel + QP_COUNT - 1) % QP_COUNT; xb_audio_ui_sound(XB_SFX_MOVE); }
+        if (b & XINPUT_GAMEPAD_A) { xb_audio_ui_sound(XB_SFX_SELECT); quick_leave(dev, c, s_qkPowerSel); }
+        return QA_NONE;
+    }
+    if (b & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)) { s_qkOpen = 0; xb_audio_ui_sound(XB_SFX_BACK); return QA_NONE; }
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN) { s_qkSel = (s_qkSel + 1) % QK_COUNT; xb_audio_ui_sound(XB_SFX_MOVE); }
+    if (b & XINPUT_GAMEPAD_DPAD_UP) { s_qkSel = (s_qkSel + QK_COUNT - 1) % QK_COUNT; xb_audio_ui_sound(XB_SFX_MOVE); }
+    if (s_qkSel == QK_MUSIC)
+    {
+        // A on or off; left / right another track; LB / RB the volume
+        if (b & XINPUT_GAMEPAD_A)
+        {
+            if (c->musicMode != XB_MUSIC_OFF) { s_qkMusicWas = c->musicMode; c->musicMode = XB_MUSIC_OFF; }
+            else c->musicMode = s_qkMusicWas != XB_MUSIC_OFF ? s_qkMusicWas : 0;
+            xb_audio_music_start(MUSIC_DIR, c->musicMode, c->musicTrack);
+            qk_save(c);
+            xb_audio_ui_sound(XB_SFX_SELECT);
+        }
+        if (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
+        {
+            if (xb_audio_music_skip((b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1) != 0) xb_audio_ui_sound(XB_SFX_ERROR);
+        }
+        if (b & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
+        {
+            c->volumeMusic += (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 5 : -5;
+            if (c->volumeMusic < 0) c->volumeMusic = 0;
+            if (c->volumeMusic > 100) c->volumeMusic = 100;
+            xb_audio_set_music_volume(c->volumeMusic);
+            qk_save(c);
+        }
+        return QA_NONE;
+    }
+    if (s_qkSel == QK_DND && (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)))
+    {
+        // Do not disturb: the online notices off (rooms, friends, messages); off again: as they were
+        if (!qk_dnd(c)) { s_qkNotifyWas = c->notify & 7; c->notify &= ~7; }
+        else c->notify |= s_qkNotifyWas ? s_qkNotifyWas : 7;
+        qk_save(c);
+        xb_audio_ui_sound(XB_SFX_SELECT);
+        return QA_NONE;
+    }
+    if (!(b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_RIGHT))) return QA_NONE;
+    if (s_qkSel == QK_POWER) { s_qkPower = 1; s_qkPowerSel = 0; xb_audio_ui_sound(XB_SFX_OPEN); return QA_NONE; }
+    if (s_qkSel == QK_UI) { quick_ui_open(c); return QA_NONE; }
+    if (!(b & XINPUT_GAMEPAD_A) && s_qkSel != QK_UI) return QA_NONE;
+    s_qkOpen = 0;
+    xb_audio_ui_sound(XB_SFX_SELECT);
+    return s_qkSel == QK_UI ? QA_UI : s_qkSel == QK_FILES ? QA_FILES : QA_SETTINGS;
+}
+
+static void quick_draw(const Config *c)
+{
+    const float in = (UiTime() - s_qkAt) / 0.18f > 1 ? 1.0f : (UiTime() - s_qkAt) / 0.18f;
+    const float rowH = 46, cardH = 44, footH = 40, w = 380, x = UI_WIDTH - 30 - w + (1 - in) * 40, y = 60;
+    const float h = 64 + cardH + 8 + (QK_ACTIONS - 1) * rowH + 12 + (QK_COUNT - QK_ACTIONS) * rowH + footH + 8, X = x + 10, Wd = w - 20;
+    const D3DCOLOR dim = D3DCOLOR_ARGB(255, 112, 116, 132), white = D3DCOLOR_ARGB(255, 225, 230, 240);
+    static const int names[QK_COUNT] = { T_MUSIC, T_QK_DND, T_INTERFACE, T_QK_FILES, T_SETTINGS, T_QK_POWER };
+    static const unsigned char icons[QK_COUNT] = { UI_ICON_MUSIC, UI_ICON_CHAT, UI_ICON_LAYOUT, UI_ICON_SAVE, UI_ICON_GEAR, UI_ICON_POWER };
+    char t[128], fit[128];
+    int i;
+    float yy;
+    static float dimK = 1;   // the screen's veil: gone in Interfaz, so its changes show behind (glides in and out)
+    if (!s_qkOpen) { dimK = 1; return; }
+    dimK += ((s_qkUi ? 0.0f : 1.0f) - dimK) * 0.18f;
+    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(150 * in * dimK), 4, 5, 10));
+    UiSetShift(0, 0, in);
+    if (s_qkUi)
+    {
+        quick_ui_draw(c, x, y, w);
+        UiSetShift(0, 0, 1.0f);
+        UiRect(0, UI_HEIGHT - 64, UI_WIDTH, 64, D3DCOLOR_ARGB(235, 8, 9, 14));
+        UiScreenFooterSmall(Tr(qu_switch(s_qkUiSel) ? T_FOOT_QU_TOGGLE : T_FOOT_QU_CHANGE));
+        return;
+    }
+    UiPanel(x, y, w, h, 20);
+    {
+        // the time; the CPU, GPU and RAM, in white
+        SYSTEMTIME st;
+        float cpu = 0, gpu = 0, mem = 0;
+        GetLocalTime(&st);
+        _snprintf(t, sizeof(t) - 1, "%d:%02d", st.wHour, st.wMinute);
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_BOLD, 26, x + 24, y + 32, UI_COL_TEXT, t, UI_LEFT);
+        if (UiTemperatures(1, &cpu, &gpu, &mem) && cpu > 0)
+        {
+            static const int pics[3] = { UI_PERF_ICON_RAM, UI_PERF_ICON_GPU, UI_PERF_ICON_CPU };
+            const float vals[3] = { mem, gpu, cpu };
+            float rx = x + w - 24;
+            int k;
+            for (k = 0; k < 3; k++)
+            {
+                _snprintf(t, sizeof(t) - 1, "%d", (int)(vals[k] + 0.5f));
+                t[sizeof(t) - 1] = 0;
+                UiRoundRing(rx - 5, y + 25, 5, 5, 2.5f, 1.3f, white);   // (the degree sign)
+                rx -= 8 + UiText(UI_BOLD, 15, rx - 8, y + 32, white, t, UI_RIGHT) + 6;
+                UiPerfIcon(pics[k], rx - 18, y + 32, 18, white);
+                rx -= 18 + 14;
+            }
+        }
+        UiRect(x + 18, y + 58, w - 36, 1, D3DCOLOR_ARGB(26, 255, 255, 255));
+    }
+    {
+        // the music, discreet: one slim line - its note, the track small, the volume a hair under it, the switch
+        const float cx = x + 10, cy0 = y + 64, cw = w - 20, bx = cx + 46, bw = cw - 46 - 90;
+        const int sel = s_qkSel == QK_MUSIC && !s_qkPower, on = c->musicMode != XB_MUSIC_OFF;
+        if (sel) qk_sel_band(cx, cy0 + 2, cw, cardH - 4);
+        UiSetScale(cx + 22, cy0 + 22, 0.8f);
+        menu_icon(UI_ICON_MUSIC, cx + 22, cy0 + 22, sel ? UI_COL_TEXT : dim);
+        UiSetScale(0, 0, 1);
+        UiTextFit(UI_REGULAR, 14, 220, on && xb_audio_music_now()[0] ? xb_audio_music_now() : Tr(on ? T_MUSIC : T_QK_MUSIC_OFF), fit, sizeof(fit));
+        UiText(UI_REGULAR, 14, cx + 46, cy0 + 16, sel ? UI_COL_TEXT : dim, fit, UI_LEFT);
+        UiRect(bx, cy0 + 31, bw, 2, D3DCOLOR_ARGB(45, 255, 255, 255));
+        UiRect(bx, cy0 + 31, bw * c->volumeMusic / 100.0f, 2, sel ? D3DCOLOR_ARGB(230, 255, 255, 255) : qk_hi(200));
+        qk_switch(cx + cw - 14, cy0 + 22, on, sel);
+    }
+    // the short list, then the actions after a line
+    yy = y + 64 + cardH + 8;
+    for (i = QK_DND; i < QK_COUNT; i++)
+    {
+        const int sel = i == s_qkSel && !s_qkPower;
+        const float cy = (i == QK_ACTIONS ? yy + 12 : yy) + rowH * 0.5f, r = X + Wd - 14;
+        const char *sub2 = i == QK_DND ? Tr(T_QK_DND_SUB) : NULL;
+        if (i == QK_ACTIONS) { UiRect(X + 10, yy + 5, Wd - 20, 1, D3DCOLOR_ARGB(26, 255, 255, 255)); yy += 12; }
+        if (sel) qk_sel_band(X, yy + 3, Wd, rowH - 6);
+        menu_icon(icons[i], X + 22, cy, i == QK_POWER ? D3DCOLOR_ARGB(255, 240, 110, 110) : sel ? UI_COL_TEXT : dim);
+        if (sub2)
+        {
+            UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy - 8, sel ? UI_COL_TEXT : dim, Tr(names[i]), UI_LEFT);
+            UiTextFit(UI_REGULAR, 12, Wd - 120, sub2, fit, sizeof(fit));
+            UiText(UI_REGULAR, 12, X + 46, cy + 11, sel ? D3DCOLOR_ARGB(220, 255, 255, 255) : dim, fit, UI_LEFT);
+        }
+        else UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy, sel ? UI_COL_TEXT : dim, Tr(names[i]), UI_LEFT);
+        if (i == QK_DND) qk_switch(r, cy, qk_dnd(c), sel);
+        else qk_tri(r - 4, cy, 9, sel ? UI_COL_TEXT : dim);
+        yy += rowH;
+    }
+    {
+        // LAIKA Online's state: only a line at the foot
+        const float fy = yy + 4 + footH * 0.5f;
+        const int on = OnlineRegistered() && OnlineServerState(NULL, NULL) == ONLINE_SRV_OK;
+        UiRect(X + 8, yy + 4, Wd - 16, 1, D3DCOLOR_ARGB(26, 255, 255, 255));
+        UiCircle(X + 18, fy, 4, on ? ONLINE_GREEN : dim);
+        UiText(on ? UI_BOLD : UI_REGULAR, 12, X + 30, fy, on ? D3DCOLOR_ARGB(255, 170, 230, 190) : dim, Tr(on ? T_QK_ONLINE_ON : T_QK_ONLINE_OFF), UI_LEFT);
+        if (OnlineRegistered()) UiText(UI_REGULAR, 12, X + Wd - 12, fy, dim, OnlineMe()->tag, UI_RIGHT);
+    }
+    if (s_qkPower)
+    {
+        // the power list over the panel
+        static const int pn[QP_COUNT] = { T_QP_OFF, T_QP_REBOOT, T_QP_RELAUNCH };
+        static const unsigned char pi[QP_COUNT] = { UI_ICON_POWER, UI_ICON_RESET, UI_ICON_RESET };
+        const float pw = 360, ph = 70 + QP_COUNT * 44.0f, px = x + (w - pw) * 0.5f, py = y + 120;
+        UiRect(x, y, w, h, D3DCOLOR_ARGB(120, 0, 0, 0));
+        UiPanel(px, py, pw, ph, 20);
+        UiText(UI_BOLD, 20, px + 26, py + 34, UI_COL_TEXT, Tr(T_QK_POWER_TITLE), UI_LEFT);
+        for (i = 0; i < QP_COUNT; i++)
+        {
+            const float ry = py + 58 + i * 44.0f;
+            const int sel = i == s_qkPowerSel;
+            if (sel) qk_sel_band(px + 12, ry, pw - 24, 38);
+            menu_icon(pi[i], px + 38, ry + 19, i == QP_OFF ? D3DCOLOR_ARGB(255, 240, 110, 110) : sel ? UI_COL_TEXT : dim);
+            UiText(sel ? UI_BOLD : UI_REGULAR, 17, px + 62, ry + 19, sel ? UI_COL_TEXT : dim, Tr(pn[i]), UI_LEFT);
+        }
+    }
+    UiSetShift(0, 0, 1.0f);
+    UiRect(0, UI_HEIGHT - 64, UI_WIDTH, 64, D3DCOLOR_ARGB((int)(235 * in), 8, 9, 14));   // (the home's foot under the panel's)
+    UiScreenFooterSmall(Tr(s_qkPower ? T_FOOT_QK_POWER : s_qkSel == QK_MUSIC ? T_FOOT_QK_MUSIC : s_qkSel == QK_DND ? T_FOOT_QK_ROW : T_FOOT_QK_OPEN));
 }
 
 static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEntry> &roms)
@@ -30838,10 +34116,11 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
     static const D3DCOLOR blue = D3DCOLOR_ARGB(255, 90, 160, 255), green = D3DCOLOR_ARGB(255, 80, 210, 120),
                           purple = D3DCOLOR_ARGB(255, 180, 140, 255), gold = D3DCOLOR_ARGB(255, 255, 196, 70);
     UiInput in;
+    float lockedAt = 0;   // BACK pressed with the views locked: when (its notice)
     HANDLE th;
     static int s_homeSel = HOME_GAMES;   // the card picked last: selected again on coming back (from Settings, Online...)
     static int rankWeek;                 // the Rankings card on this week's ranking (else all time's)
-    int view = c->homeView >= 0 && c->homeView < HOME_VIEWS ? c->homeView : 0;   // Config::homeView: the menu's look (BACK)
+    int view = c->homeView >= 0 && c->homeView < HOME_VIEWS ? c->homeView : 3;   // Config::homeView: the menu's look (BACK)
     int sel = view != 0 && s_homeSel == HOME_WEEK ? HOME_GLOBAL : s_homeSel, k, laikaLay = 0, rankTrig = 3, lastPick;
     float riseAt;             // when the cards rose in (the menu opening, another view)
     float pickAt = -10.0f;    // when the dock's pick changed (its card comes in)
@@ -30869,6 +34148,8 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
     memset(&resume, 0, sizeof(resume));   // (a first run has no last game: nothing of it released on leaving)
     if (!last.empty()) home_resume_find(dev, c, &resume);
     favs_load();
+    s_x360OnTabs = 0;
+    if (view == 3) x360_want(roms, c);   // (the Xbox 360 view: the favourites' covers, the last game's pictures)
     {
         // The Store card: its pictures (every pack's brought to the disk once a session), how many packs, how many here.
         unsigned kb;
@@ -30908,7 +34189,7 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
         newsLk.ground = 640;
         newsLk.scale = 0.95f;
         newsLk.still = LAIKA_SITTING;   // (home_news draws LAIKA DONACION.gif itself)
-        promo_load(dev);                // (LAIKA Launch's screenshots in it, freed once it has gone)
+        s_newsPage = 0;                 // (3.8: LAIKA Launch's promo gone from the card - its screenshots not read)
         xb_audio_ui_sound(XB_SFX_NOTIFY);
     }
     for (;;)
@@ -30929,7 +34210,12 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
         }
         if (news)
         {
-            // the novelties wait for A (B, START): nothing else meanwhile
+            // the novelties wait for A (B, START): nothing else meanwhile; LB/RB (left / right) their two pages
+            if (down & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
+            {
+                s_newsPage ^= 1;
+                xb_audio_ui_sound(XB_SFX_TAB);
+            }
             if (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START))
             {
                 news = 0;
@@ -30939,6 +34225,20 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
             down = 0;
             idleAt = GetTickCount();
         }
+        if (s_qkOpen)
+        {
+            // START's panel (LAIKA Launch's): its buttons, the home's none
+            const int act = quick_input(dev, c, down);
+            if (down) idleAt = GetTickCount();
+            down = 0;
+            if (act == QA_SETTINGS || act == QA_UI) { s_settingsOnInterface = act == QA_UI; sel = HOME_SETTINGS; break; }
+            if (act == QA_FILES)
+            {
+                if (confirm_ask(dev, T_EXP_WARN_TITLE, T_EXP_WARN, T_FOOT_EXP_WARN)) FileExplorer(dev);
+                UiInputInit(&in);
+            }
+        }
+        else if ((down & XINPUT_GAMEPAD_START) && !quitting && !news) { quick_open(); down = 0; }
         // The screen saver here too, after the same minutes without input (Interface > Screen saver).
         if (down || saver_any_input()) idleAt = GetTickCount();
         else if (c->saverMode > SAVER_OFF && c->saverMode < SAVER_COUNT && GetTickCount() - idleAt >= (DWORD)saver_minutes(c) * 60000u)
@@ -30951,6 +34251,12 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
         const float a = ease_out((UiTime() - riseAt) / 0.35f);
         const int ready = s_home.done != 0;
         SYSTEMTIME st;
+        if ((down & XINPUT_GAMEPAD_BACK) && c->viewLock)
+        {
+            // the views locked (Interface > Lock views): BACK changes nothing, it says why
+            lockedAt = UiTime();
+            down &= ~(WORD)XINPUT_GAMEPAD_BACK;
+        }
         if (down & XINPUT_GAMEPAD_BACK)
         {
             // BACK: the next view of the menu (classic cards, the dock, the list), kept for the next time
@@ -30961,6 +34267,7 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
             if (view == 0 && sel == HOME_GLOBAL && rankWeek) sel = HOME_WEEK;
             if (view != 0 && sel == HOME_WEEK) { sel = HOME_GLOBAL; rankWeek = 1; }
             home_laika_place(&lk, view);
+            if (view == 3) { s_x360OnTabs = 0; x360_want(roms, c); }
             riseAt = UiTime() - 0.1f;   // its cards rising in again
             memset(&pickAnim, 0, sizeof(pickAnim));
             xb_audio_ui_sound(XB_SFX_TAB);
@@ -30979,6 +34286,40 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
             if (down & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN)) sel = vert[sel];
             if (sel != was) xb_audio_ui_sound(XB_SFX_MOVE);
             if (sel != lastPick) { lastPick = sel; pickAt = UiTime(); }
+        }
+        else if (view == 3)
+        {
+            // Xbox 360: the tiles as they stand; A opens the one chosen (the game played last: from its newest state),
+            // START Settings
+            // (the last game in the middle since 12-24: the left column's tiles right to it, the right column's left to it)
+            static const int left[X360_TILES] = { X360_ONLINE, X360_LIST, X360_ONLINE, X360_STORE, X360_HERO, X360_HERO, X360_HERO };
+            static const int right[X360_TILES] = { X360_WEEK, X360_HERO, X360_HERO, X360_HERO, X360_RANK, X360_WEEK, X360_TOP };
+            static const int up[X360_TILES] = { X360_HERO, X360_LIST, X360_LIST, X360_ONLINE, X360_RANK, X360_RANK, X360_WEEK };
+            static const int downTo[X360_TILES] = { X360_HERO, X360_ONLINE, X360_STORE, X360_STORE, X360_WEEK, X360_TOP, X360_TOP };
+            static const int pickOf[X360_TILES] = { HOME_GAMES, HOME_GAMES, HOME_ONLINE, HOME_STORE, HOME_GLOBAL, HOME_WEEK, HOME_TOP };
+            const int wasTile = s_x360Sel;
+            s_x360OnTabs = 0;
+            if (down & XINPUT_GAMEPAD_DPAD_LEFT) s_x360Sel = left[s_x360Sel];
+            if (down & XINPUT_GAMEPAD_DPAD_RIGHT) s_x360Sel = right[s_x360Sel];
+            if (down & XINPUT_GAMEPAD_DPAD_UP) s_x360Sel = up[s_x360Sel];
+            if (down & XINPUT_GAMEPAD_DPAD_DOWN) s_x360Sel = downTo[s_x360Sel];
+            if (s_x360Sel != wasTile) xb_audio_ui_sound(XB_SFX_MOVE);
+            // (what the footer's Y and the menu's return take: the card the tile stands for)
+            if (s_x360Sel < 0 || s_x360Sel >= X360_TILES) s_x360Sel = X360_HERO;
+            sel = pickOf[s_x360Sel];
+            if (down & XINPUT_GAMEPAD_START) { sel = HOME_SETTINGS; break; }
+            if (down & XINPUT_GAMEPAD_A)
+            {
+                if (s_x360Sel == X360_HERO && !last.empty()) sel = HOME_RESUME;   // the last game, from its newest state
+                if (s_x360Sel == X360_ONLINE)
+                {
+                    // LAIKA Online's way in starts from its tile (s_bridge)
+                    int q;
+                    for (q = 0; q < 4; q++) s_bridge.from[q] = s_x360Tile[X360_ONLINE][q];
+                    s_bridge.haveFrom = 1;
+                }
+                break;
+            }
         }
         else
         {
@@ -31010,6 +34351,7 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
             newsLk.scale = 0.95f;
             newsLk.still = LAIKA_SITTING;
             news = 1;
+            s_newsPage = 0;
             newsAt = UiTime();
             xb_audio_ui_sound(XB_SFX_NOTIFY);
             continue;
@@ -31034,6 +34376,14 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
         UiBegin(dev);
         UiBackdrop();
         browser_effect();
+        if (view == 3)
+        {
+            // Xbox 360: LAUNCH's top (the background as chosen, no veil darkening it)
+            x360_header(dev, ready);
+            if (c->showNews) home_ticker(a, 134, 1146, 128);   // where the tabs were (Interface > Show news)
+        }
+        else
+        {
         // the top: the avatar, a greeting with the gamertag at its right; the logo; the time and date
         {
             const float gx = OnlineRegistered() ? 128.0f : 64.0f;
@@ -31048,7 +34398,9 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
         _snprintf(t, sizeof(t) - 1, "%02d/%02d/%04d", st.wDay, st.wMonth, st.wYear); t[sizeof(t) - 1] = 0;
         home_text(UI_REGULAR, 15, 1216, 84, UI_COL_TEXT2, t, UI_RIGHT, 0, a);
         if (c->showNews) home_ticker(a);
-        if (view == 0)
+        }
+        if (view == 3) x360_draw(roms, c, last, &resume, ready, riseAt);
+        else if (view == 0)
         {
             // The classic view (Interface's own panels): [Games][Online][All time] over [Settings][Store][This week][Most played]
             // Games (each card rising into place a little after the one before: home_rise)
@@ -31588,9 +34940,10 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
             laikaLay = 1;
             laikaSits = UiTime();
         }
+        if (!c->hideHints)
         {
             // The footer, smaller, with Y as the card picked takes it: Continue (Games, a last game), Friends (Online
-            // play, with a profile), else the novelties of this version again
+            // play, with a profile), else the novelties of this version again (none: Hide button hints)
             const char *foot = Tr(T_FOOT_HOME), *cut = strchr(foot, '|');
             char hints[256];
             if (cut) cut = strchr(cut + 1, '|');   // after DPAD and A
@@ -31599,8 +34952,25 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
                           sel == HOME_GAMES && !last.empty() ? Tr(T_HOME_RESUME_GO) : sel == HOME_ONLINE && OnlineRegistered() ? Tr(T_ONLINE_FRIENDS) : Tr(T_WHATS_TAB), cut);
             else _snprintf(hints, sizeof(hints) - 1, "%s", foot);
             hints[sizeof(hints) - 1] = 0;
-            UiScreenFooterSmall(hints);
+            if (view == 3)
+            {
+                // START: Settings (no tile of its own), before X
+                char *at = strstr(hints, "|X:");
+                char tail[256];
+                if (at && strlen(hints) + strlen(Tr(T_SETTINGS)) + 8 < sizeof(hints))
+                {
+                    strcpy(tail, at);
+                    _snprintf(at, sizeof(hints) - 1 - (at - hints), "|START:%s%s", Tr(T_SETTINGS), tail);
+                    hints[sizeof(hints) - 1] = 0;
+                }
+            }
+            {
+                char kept[256];
+                s_viewLock = c->viewLock;   // (before the list has shown: the menu at start)
+                UiScreenFooterSmall(hints_unlocked(hints, kept, sizeof(kept)));
+            }
         }
+        if (lockedAt > 0 && UiTime() - lockedAt < 3.0f) UiToast(Tr(T_VIEW_LOCKED), (UiTime() - lockedAt) * 1000.0f, 3000.0f);
         if (!quitting && UiTime() - quitGone >= 0.25f) laika_draw(&lk, UiTime());   // over the footer's line (not while she asks)
         if (quitting || UiTime() - quitGone < 0.25f)
         {
@@ -31617,10 +34987,12 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
             const float in = ease_out((UiTime() - newsAt) / 0.35f);
             home_news(news ? in : 1.0f - ease_out((UiTime() - newsGone) / 0.25f), &newsLk);
         }
-        else if (s_promoTex[0]) promo_free(dev);
+        else news_covers_free(dev);   // (its box art freed once it has gone)
+        quick_draw(c);
         UiEnd();
         UiPresent(dev);
     }
+    s_qkOpen = 0;
     // (Laika's pictures, the avatars and flags kept: s_homeHeld)
     if (sel != HOME_QUIT) s_homeSel = sel == HOME_RESUME ? HOME_GAMES : sel == HOME_FRIENDS ? HOME_ONLINE : sel;
     if (view != 0 && sel == HOME_WEEK) rankWeek = 1;
@@ -31628,6 +35000,7 @@ static int home_screen(IDirect3DDevice9 *dev, Config *c, const std::vector<RomEn
     s_homeGlass = 0;   // (the other screens' panels as they are)
     if (sel == HOME_RESUME) s_resumeSlot = resume.slot;
     if (resume.tex) UiImageRelease(dev, resume.tex);
+    if (resume.frame) UiImageRelease(dev, resume.frame);
     home_store_free(dev, &store);
     if (sel != HOME_QUIT) xb_audio_ui_sound_instead(XB_SFX_SELECT);
     if (th)
@@ -31701,7 +35074,7 @@ static void browser_pill(int kind, float at, int design)
 
 // ---- START in the game list: the View panel, on the right over the list, which goes on behind it and shows each
 // change at once (each one saved as it is made). The views' own settings: every view takes them as they are here.
-enum { VP_DESIGN = 0, VP_KIND, VP_VIDEOBG, VP_VIDEOFX, VP_VIDEOOP, VP_GAMEBG, VP_PREVIEW, VP_CYCLE, VP_TRANSDESC, VP_HINTS, VP_COUNT };   // (the background effect: Interface's own page)
+enum { VP_DESIGN = 0, VP_KIND, VP_VIDEOBG, VP_VIDEOFX, VP_VIDEOOP, VP_GAMEBG, VP_PREVIEW, VP_CYCLE, VP_TRANSDESC, VP_LOCK, VP_HINTS, VP_COUNT };   // (the background effect: Interface's own page)
 static int s_vpSel;
 static float s_vpAt;
 
@@ -31726,6 +35099,7 @@ static void view_panel_row(const Config *c, int row, const char **name, const ch
     case VP_PREVIEW: *name = Tr(T_PREVIEW_VIDEO); *value = Tr(c->previewVideo ? T_ON : T_OFF); break;
     case VP_CYCLE: *name = Tr(T_ART_CYCLE); *value = Tr(c->artCycle ? T_ON : T_OFF); break;
     case VP_TRANSDESC: *name = Tr(T_TRANSLATE_DESC); *value = Tr(c->descTranslate ? T_ON : T_OFF); break;
+    case VP_LOCK: *name = Tr(T_VIEW_LOCK); *value = Tr(c->viewLock ? T_ON : T_OFF); break;
     default: *name = Tr(T_HIDE_HINTS); *value = Tr(c->hideHints ? T_ON : T_OFF); break;
     }
 }
@@ -31764,6 +35138,7 @@ static int view_panel_input(IDirect3DDevice9 *dev, Config *c, const char *settin
     case VP_PREVIEW: c->previewVideo = !c->previewVideo; if (c->previewVideo) c->gameMusic = 0; break;
     case VP_CYCLE: c->artCycle = !c->artCycle; break;
     case VP_TRANSDESC: c->descTranslate = !c->descTranslate; ArtSetLang(art_lang(c)); break;   // the descriptions read again in it
+    case VP_LOCK: c->viewLock = !c->viewLock; break;   // (ui_from_config below takes it)
     default: c->hideHints = !c->hideHints; break;
     }
     xb_audio_ui_sound(dir < 0 ? XB_SFX_VALUE_DOWN : XB_SFX_VALUE_UP);
@@ -31782,7 +35157,7 @@ static int view_panel_input(IDirect3DDevice9 *dev, Config *c, const char *settin
 
 static void view_panel_draw(const Config *c)
 {
-    const float a = ease_out((UiTime() - s_vpAt) / 0.2f), w = 460, x = UI_WIDTH - 20 - w + 40 * (1 - a), y = 20, h = UI_HEIGHT - 90, rh = 48;
+    const float a = ease_out((UiTime() - s_vpAt) / 0.2f), w = 460, x = UI_WIDTH - 20 - w + 40 * (1 - a), y = 20, h = UI_HEIGHT - 90, rh = 44;
     char line[160], fit[128];
     int k;
     UiRect(0, 0, UI_WIDTH, UI_HEIGHT, UiAlpha(D3DCOLOR_ARGB(90, 0, 0, 0), a));
@@ -31880,6 +35255,7 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
             path[pathSize - 1] = 0;
             H64_INFO("[menu] game at start: %s", path);
             if (!s_splashShown) wiz_splash(dev);   // the welcome intro always plays (nothing to load: the game starts)
+            UiBrandFlyStop();   // (no screen of the menus follows for its logo to fly to)
             return 1;
         }
     }
@@ -32598,6 +35974,13 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
         {
             AboutScreen(dev);   // no ROMs: no view to change, X keeps the About page (FOOT_BROWSER_EMPTY)
             UiInputInit(&in);
+        }
+        else if ((down & XINPUT_GAMEPAD_BACK) && s_romsTotal && c->viewLock)
+        {
+            // the views locked (Interface > Lock views): BACK changes nothing, it says why
+            _snprintf(msg, sizeof(msg) - 1, "%s", Tr(T_VIEW_LOCKED));
+            msg[sizeof(msg) - 1] = 0;
+            msgAt = GetTickCount() - (MSG_MS - 3000);   // (shown 3 s, not the 9 of a message)
         }
         else if ((down & XINPUT_GAMEPAD_BACK) && s_romsTotal)
         {

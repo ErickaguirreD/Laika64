@@ -865,6 +865,67 @@ void xb_audio_preview_close(void)
     if (had) music_duck(0);
 }
 
+// ---- A clip played once (xb_audio.h) ----
+static IXAudio2SourceVoice *s_clipVoice;
+static int s_clipPaused;   // the music paused for it
+
+void xb_audio_clip_stop(int resume)
+{
+    if (s_clipVoice)
+    {
+        s_clipVoice->Stop(0);
+        s_clipVoice->FlushSourceBuffers();
+        s_clipVoice->DestroyVoice();   // waits for the engine: the caller's samples are free after it
+        s_clipVoice = NULL;
+    }
+    if (s_clipPaused && resume) xb_audio_music_pause(0);
+    s_clipPaused = 0;
+}
+
+int xb_audio_clip_play(const s16 *pcm, u32 frames, u32 rate, int channels, int pauseMusic)
+{
+    WAVEFORMATEX wf;
+    XAUDIO2_BUFFER b;
+    xb_audio_clip_stop(0);
+    if (!s_xa || !s_master || !pcm || !frames || (channels != 1 && channels != 2)) return -1;
+    memset(&wf, 0, sizeof(wf));
+    wf.wFormatTag = WAVE_FORMAT_PCM;
+    wf.nChannels = (WORD)channels;
+    wf.nSamplesPerSec = rate;
+    wf.wBitsPerSample = 16;
+    wf.nBlockAlign = (WORD)(channels * 2);
+    wf.nAvgBytesPerSec = rate * wf.nBlockAlign;
+    if (FAILED(s_xa->CreateSourceVoice(&s_clipVoice, &wf, 0, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, NULL, NULL)))
+    {
+        s_clipVoice = NULL;
+        H64_ERROR("[audio] clip: CreateSourceVoice(%u Hz, %d ch) failed", rate, channels);
+        return -1;
+    }
+    memset(&b, 0, sizeof(b));
+    b.AudioBytes = frames * channels * sizeof(s16);
+    b.pAudioData = (const BYTE *)pcm;
+    b.Flags = XAUDIO2_END_OF_STREAM;
+    apply_output_matrix(s_clipVoice, channels);
+    s_clipVoice->SetVolume(s_sfxVolume);
+    if (FAILED(s_clipVoice->SubmitSourceBuffer(&b, NULL)))
+    {
+        s_clipVoice->DestroyVoice();
+        s_clipVoice = NULL;
+        return -1;
+    }
+    if (pauseMusic && !s_musicPaused) { xb_audio_music_pause(1); s_clipPaused = 1; }   // (the user's music out of the way: more drama; paused by them: left so)
+    s_clipVoice->Start(0, XAUDIO2_COMMIT_NOW);
+    return 0;
+}
+
+int xb_audio_clip_playing(void)
+{
+    XAUDIO2_VOICE_STATE st;
+    if (!s_clipVoice) return 0;
+    s_clipVoice->GetState(&st);
+    return st.BuffersQueued > 0;
+}
+
 void xb_audio_set_game_volume(int percent)
 {
     s_gameVolume = volume_from_percent(percent);
@@ -1216,12 +1277,13 @@ void xb_audio_ui_sound_instead(int kind) { sfx_play(kind, 1); }
 // higher with the speed, beeps of data quicker and quicker; at 2.2 s (full speed) a low thump and a zing; from 3 s
 // (the tunnel's end coming) the rush swelling with beeps racing by, to 4 s - the flash: a bright burst, and the
 // chord ringing out under the LAIKA 64 ONLINE logo until online play's screen.
-#define INTRO_MS 5300
-#define INTRO_STILL 0.7f
-#define INTRO_FAST 1.4f
-#define INTRO_LANDS 2.2f
-#define INTRO_EXIT 3.0f
-#define INTRO_LIGHT 4.0f
+// (12-25 shorter, as the picture's: 3.6 s)
+#define INTRO_MS 3900
+#define INTRO_STILL 0.35f
+#define INTRO_FAST 0.9f
+#define INTRO_LANDS 1.5f
+#define INTRO_EXIT 2.1f
+#define INTRO_LIGHT 2.85f
 static IXAudio2SourceVoice *s_introVoice;
 static s16 *s_introPcm;
 
@@ -1320,8 +1382,8 @@ static u32 intro_make(void)
 
 // Leaving online play (online_intro's way out, 1.6 s): the rush already fast and opening further, beeps of data
 // racing by, swelling to 1.15 s (out into the light) and breathing out with a soft chord (G5 C6 E6).
-#define OUTRO_MS 1800
-#define OUTRO_OUT 1.15f
+#define OUTRO_MS 1350
+#define OUTRO_OUT 0.85f
 static u32 outro_make(void)
 {
     static const float notes[8] = { 1046.5f, 1318.5f, 1568.0f, 1760.0f, 2093.0f, 2349.3f, 2637.0f, 3136.0f };

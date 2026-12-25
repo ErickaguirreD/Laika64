@@ -1,5 +1,6 @@
 // LAIKA 64 - menu languages (Xbox 360): English, Spanish, German, French,
-// Arabic, Brazilian Portuguese, Russian and Italian.
+// Arabic, Brazilian Portuguese, Russian, Italian, simplified and traditional
+// Chinese (drawn from xb_ui_cjk.h's atlases).
 //
 // The texts are in platform/xbox360/lang/<code>.txt; tools/gen_lang.py checks
 // them and writes xb_lang_table.h (T_* ids, UTF-8 strings, Arabic already
@@ -12,7 +13,7 @@
 
 #include "xb_lang_table.h"
 
-enum { LANG_EN = 0, LANG_ES, LANG_DE, LANG_FR, LANG_AR, LANG_PT, LANG_RU, LANG_IT };
+enum { LANG_EN = 0, LANG_ES, LANG_DE, LANG_FR, LANG_AR, LANG_PT, LANG_RU, LANG_IT, LANG_ZH_CN, LANG_ZH_TW };
 
 // A text in the current language.
 const char *Tr(int id);
@@ -23,7 +24,7 @@ int LangGet(void);
 void LangSet(int lang);
 // 1 when the current language is written right to left (the menus are mirrored).
 int LangRtl(void);
-// "en", "es", "de", "fr", "ar", "pt", "ru".
+// "en", "es", "de", "fr", "ar", "pt", "ru", "it", "zh-cn", "zh-tw".
 const char *LangCode(int lang);
 // The language of a code (ini lang=), -1 when unknown.
 int LangFromCode(const char *code);

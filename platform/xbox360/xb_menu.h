@@ -7,7 +7,7 @@
 
 #include "xb_config.h"
 
-#define UI_MENU_MAX 20
+#define UI_MENU_MAX 24
 
 struct UiMenu
 {
@@ -101,6 +101,9 @@ void PerfStyleApply(const Config *c);
 void SettingsSetLangFile(const char *path);
 // The game is played online: the settings that would set this console apart are not shown.
 void SettingsSetOnline(int on);
+// The game played has a native 16:9 (h64_game_widescreen): 1, 0 not (no "Native 16:9" row), -1 no game;
+// `hintText`: the text (T_*) on that row for this game.
+void SettingsSetWsGame(int ws, int hintText);
 // The Controls page alone, from an online game's window (over the running game: nobody's game stops): its buttons
 // only - no calibration, screenshot combo or vibration. Then SettingsInput and UiMenuDraw each frame; B leaves its page.
 void ControlsOnlineOpen(UiMenu *m, Config *c);
@@ -236,6 +239,7 @@ struct OnlineKbd
     char *out;
     int minLen, maxLen, mode, row, col, lower;
     int emoji;   // a message's keyboard (KBD_CHAT) showing the emojis instead of the letters (kbd_toggle_emoji: LT)
+    int enter;   // Enter pressed on the Chatpad (12-25): the caller sends, as with RT, and clears it
 };
 void kbd_toggle_emoji(OnlineKbd *k);
 // The keys, keyW x keyH each (a message's space bar six wide), centred on cx from y; kbd_draw_keys: square ones.

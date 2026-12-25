@@ -926,8 +926,11 @@ static int download_missing(const std::string &path, int bulk, int kind)
 // Latin letters with their accents, Cyrillic - what the menu font has) and
 // shown in place of the English text; <key>.desc.<lang>.none when there is
 // none. Arabic stays English: its letters would need joining at run time.
+// Chinese (zh-cn, zh-tw) comes from the one Chinese Wikipedia (zh), asked in
+// the script wanted (Accept-Language: it converts the article).
 
 static int lang_has_desc(const char *lang) { return lang[0] && strcmp(lang, "en") && strcmp(lang, "ar"); }
+static int lang_is_zh(const char *lang) { return !strncmp(lang, "zh", 2); }
 
 // A JSON string's value after `key` ("extract", "*"), decoded to code points; 0 when not there.
 static int json_string_after(const char *json, u32 len, const char *key, std::vector<u32> *out)
@@ -975,8 +978,10 @@ static int json_string_after(const char *json, u32 len, const char *key, std::ve
 }
 
 // Code points to UTF-8 the menu font can draw: ASCII, Latin-1, OE/oe, Cyrillic; typographic
-// quotes, dashes and spaces as plain ones; anything else left out.
-static std::string font_utf8(const std::vector<u32> &cps)
+// quotes, dashes and spaces as plain ones; with `cjk` Chinese characters and their punctuation
+// too (xb_ui_cjk.h's atlas: only for a Chinese description, so others never load it); anything
+// else left out.
+static std::string font_utf8(const std::vector<u32> &cps, int cjk)
 {
     std::string s;
     size_t i;
@@ -995,18 +1000,36 @@ static std::string font_utf8(const std::vector<u32> &cps)
             s += (char)(0x80 | (c & 0x3F));
         }
         else if (c == 0x2026) s += "...";
+        else if (cjk && c < 0x10000 && ((c >= 0x3000 && c <= 0x30FF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xFF01 && c <= 0xFF5E)))
+        {
+            s += (char)(0xE0 | (c >> 12));
+            s += (char)(0x80 | ((c >> 6) & 0x3F));
+            s += (char)(0x80 | (c & 0x3F));
+        }
     }
     return s;
 }
 
-// The first whole sentences (at most 4) that fit `size` bytes.
+// The first whole sentences (at most 4) that fit `size` bytes: ending in ". " or in Chinese's full stop.
 static int sentences_fit(const std::string &text, char *out, int size)
 {
+    static const char zhStop[] = "\xE3\x80\x82";   // 。
     size_t cut = 0, pos = 0;
     int n = 0;
     while (n < 4)
     {
-        size_t dot = text.find(". ", pos), endPos = dot == std::string::npos ? (text.size() && text[text.size() - 1] == '.' ? text.size() : std::string::npos) : dot + 1;
+        size_t dot = text.find(". ", pos), zh = text.find(zhStop, pos), endPos;
+        if (zh != std::string::npos && (dot == std::string::npos || zh < dot))
+        {
+            // 。: the sentence ends after its 3 bytes, the next starts right there (no space).
+            if (zh + 3 >= (size_t)size) break;
+            cut = zh + 3;
+            n++;
+            pos = zh + 3;
+            if (pos >= text.size()) break;
+            continue;
+        }
+        endPos = dot == std::string::npos ? (text.size() && text[text.size() - 1] == '.' ? text.size() : std::string::npos) : dot + 1;
         if (endPos == std::string::npos || endPos >= (size_t)size) break;
         cut = endPos;
         n++;
@@ -1022,8 +1045,11 @@ static int sentences_fit(const std::string &text, char *out, int size)
 // 1: the description in `lang` was saved, 0: there is none, -1: the network failed.
 static int fetch_desc_lang(const RomId *id, const H64GameInfo *info, const char *lang)
 {
-    char pages[3][256], file[128];
-    int n = h64_gameinfo_wiki_pages(info, pages, 3), i, netFail = 0;
+    char pages[3][256], file[128], accept[48];
+    int n = h64_gameinfo_wiki_pages(info, pages, 3), i, netFail = 0, zh = lang_is_zh(lang);
+    const char *wiki = zh ? "zh" : lang;   // the Wikipedia asked
+    _snprintf(accept, sizeof(accept) - 1, "Accept-Language: %s\r\n", lang);
+    accept[sizeof(accept) - 1] = 0;
     for (i = 0; i < n; i++)
     {
         char path[600], host[48], title[400], enc[800];
@@ -1032,7 +1058,7 @@ static int fetch_desc_lang(const RomId *id, const H64GameInfo *info, const char 
         int st;
         std::vector<u32> cps;
         // The English article's link to the other language.
-        _snprintf(path, sizeof(path) - 1, "/w/api.php?action=query&prop=langlinks&format=json&redirects=1&lllang=%s&titles=%s", lang, pages[i]);
+        _snprintf(path, sizeof(path) - 1, "/w/api.php?action=query&prop=langlinks&format=json&redirects=1&lllang=%s&titles=%s", wiki, pages[i]);
         path[sizeof(path) - 1] = 0;
         st = NetGet(H64_WIKI_HOST, path, 1, &data, &len, ART_MAX_WIKI, NULL, 0);
         if (!st) { netFail = 1; free(data); break; }
@@ -1054,17 +1080,18 @@ static int fetch_desc_lang(const RomId *id, const H64GameInfo *info, const char 
             title[sizeof(title) - 1] = 0;
         }
         h64_url_encode(title, enc, sizeof(enc));
-        _snprintf(host, sizeof(host) - 1, "%s.wikipedia.org", lang);
+        _snprintf(host, sizeof(host) - 1, "%s.wikipedia.org", wiki);
         host[sizeof(host) - 1] = 0;
         _snprintf(path, sizeof(path) - 1, "%s%s", H64_WIKI_PATH, enc);
         path[sizeof(path) - 1] = 0;
-        st = NetGet(host, path, 1, &data, &len, ART_MAX_WIKI, NULL, 0);
+        // (Chinese: the article converted to the script asked, simplified or traditional)
+        st = zh ? NetGetHeaders(host, path, accept, &data, &len, ART_MAX_WIKI) : NetGet(host, path, 1, &data, &len, ART_MAX_WIKI, NULL, 0);
         if (!st) { netFail = 1; free(data); break; }
         if (st == 200 && data && json_string_after((const char *)data, len, "extract", &cps))
         {
             char text[sizeof(info->description)];
             free(data);
-            if (sentences_fit(font_utf8(cps), text, sizeof(text)))
+            if (sentences_fit(font_utf8(cps, zh), text, sizeof(text)))
             {
                 _snprintf(file, sizeof(file) - 1, "%s\\%s.desc.%s", s_dir, id->key, lang);
                 file[sizeof(file) - 1] = 0;

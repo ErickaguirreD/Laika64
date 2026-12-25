@@ -220,6 +220,41 @@ def mexico():
     return img
 
 
+def china():
+    """Red, a big yellow star and four small ones turned to it (a 30 x 20 grid)."""
+    img, d = new()
+    d.rectangle([0, 0, W, H], fill=(238, 28, 37))
+    u = W / 30.0
+    d.polygon(star(5 * u, 5 * u, 3 * u), fill=(255, 255, 0))
+    for x, y in ((10, 2), (12, 4), (12, 7), (10, 9)):
+        a = math.degrees(math.atan2(5 - y, 5 - x))
+        d.polygon(star(x * u, y * u, u, a), fill=(255, 255, 0))
+    return img
+
+
+def taiwan():
+    """Red, a blue canton (half by half) with a white sun of twelve rays (sizes of a 240 x 160 drawing)."""
+    img, d = new()
+    d.rectangle([0, 0, W, H], fill=(254, 0, 0))
+    d.rectangle([0, 0, W / 2, H / 2], fill=(0, 0, 149))
+    u = W / 240.0
+    cx, cy = 60 * u, 40 * u
+    d.polygon(star12(cx, cy, 30 * u, 16 * u), fill=(255, 255, 255))
+    d.ellipse([cx - 17 * u, cy - 17 * u, cx + 17 * u, cy + 17 * u], fill=(0, 0, 149))
+    d.ellipse([cx - 15 * u, cy - 15 * u, cx + 15 * u, cy + 15 * u], fill=(255, 255, 255))
+    return img
+
+
+def star12(cx, cy, r, inner):
+    """Twelve points, the first straight up."""
+    pts = []
+    for i in range(24):
+        a = math.radians(-90 + i * 15)
+        rr = r if i % 2 == 0 else inner
+        pts.append((cx + rr * math.cos(a), cy + rr * math.sin(a)))
+    return pts
+
+
 def make_all():
     return [
         ("en", english()),
@@ -230,6 +265,8 @@ def make_all():
         ("pt", brazil()),
         ("ru", stripes([(255, 255, 255), (0, 57, 166), (213, 43, 30)], False)),
         ("it", stripes([(0, 146, 70), (255, 255, 255), (206, 43, 55)], True)),
+        ("zh-cn", china()),
+        ("zh-tw", taiwan()),
     ]
 
 
@@ -255,8 +292,8 @@ def main():
         buf = io.BytesIO()
         small.save(buf, "PNG", optimize=True)
         data = buf.getvalue()
-        names.append("s_flag_%s" % code)
-        lines.append("static const unsigned char s_flag_%s[%d] = {" % (code, len(data)))
+        names.append("s_flag_%s" % code.replace("-", "_"))
+        lines.append("static const unsigned char s_flag_%s[%d] = {" % (code.replace("-", "_"), len(data)))
         for i in range(0, len(data), 32):
             lines.append("    " + ",".join(str(b) for b in data[i:i + 32]) + ",")
         lines.append("};")

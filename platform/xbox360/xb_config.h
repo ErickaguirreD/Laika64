@@ -71,6 +71,7 @@ struct Config
     u32 hotkey[HK_COUNT];   // hk_save= hk_load= hk_slotprev= hk_slotnext= hk_shot= (hex): the in-game shortcuts (HK_*), XInput button
                         // bits plus HK_LT/HK_RT; 0: none. Settings > Controls > Button shortcuts
     int stretch;        // stretch=0|1: the 4:3 picture stretched to 16:9 by software, with either resolution list (no wider 3D)
+    int wsNative;       // wsnative=0|1: a game's own 16:9 used (h64_game_widescreen: stretched, Mario Kart 64's code)
     int showFps;        // showfps=1: frames shown per second in a corner; 2: also CPU and RAM; 3: and the resolution; 4: and the GPU (graphics worker) load
                         // (read from older files into perfItems; written as 1 when anything is shown)
     int perfItems;      // perfitems=BITS: what the performance box shows (CONFIG_PERF_*; 0: no box)
@@ -106,7 +107,7 @@ struct Config
     int browserDemo;    // browserdemo=N: the ROM browser moves its selection down every N ms (captures in Xenia)
     char browserSel[128]; // browsersel=FILE: the ROM browser starts on that file name (console checks), over lastrom=
     int artAll;         // artall=1: the ROM browser starts "Get box art for all games" by itself (checks)
-    int homeView;       // homeview=0..2: the main menu's look - its classic cards (0), a dock of tiles (1), a list (2); BACK there
+    int homeView;       // homeview=0..3: the main menu's look - its classic cards (0), a dock of tiles (1), a list (2), Xbox 360 (3, the default); BACK there
     int browserDesign;  // browserdesign=0..9: the ROM browser's layout, the list+card of old (0), a covers grid (1), big covers (2), a carousel (3),
                         // mosaic (4), spotlight (5), cartridges (6), cinema (7), 3D boxes (8), single game (9)
     int bgEffect;       // bgeffect=0..75: the ROM browser's animated background, none (0), the waves (1, default) ... (xb_menu.cpp BGFX_*)
@@ -135,13 +136,15 @@ struct Config
                         // vibrating with them (default 15: all)
     int wallRecommend;  // wallrec=1: the background shows one of your games at a time, its big cover and what it is about
     int borderColor;    // bordercolor=0..13: the menus' edges - the selection's colour (0), or xb_menu.cpp's swatches
-    int borderOpacity;  // borderopacity=0..100: how strong the edges are, in % (default 100)
+    int borderOpacity;  // borderopacity=30..100: how strong the edges are, in % (default 100; not under 30 since 12-25)
     int borderWidth;    // borderwidth=0..4: the panels' own edge in pixels (0: none; default 1)
     int borderGlow;     // borderglow=0|1|2: the glow around the menus - pulsing, steady, none
     int panelOpacity;   // panelopacity=0..100: how solid the panels are, in % (default 30)
     int panelColor;     // panelcolor=0..13: the panels' body - the interface's own (0), or a tint of xb_menu.cpp's swatches
     int statsShare;     // statsshare=-1|0|1: anonymous statistics on leaving a game (xb_stats.cpp) - not asked yet (-1), no, yes
     int showNews;       // shownews=1 (default): the main menu's news ticker (Interface > Show news)
+    int uiZoom;         // uizoom=80..110: the whole interface scaled around the screen's middle, in % (Interface > Zoom; TVs that cut the edges)
+    int viewLock;       // viewlock=0|1: the views locked (Interface > Lock views): BACK changes neither the main menu's view nor the list's
     int startScreen;    // startscreen=0..2: when LAIKA opens, the main menu (0, default), the game list (1) or Online play (2)
     int intro;          // intro=0|1: the LAIKA 64 logo when the emulator starts (Interface > Welcome intro; default 1)
     int sharpLevel;     // sharplevel=0..100: sharpening as a bar (0 off); from sharpen= (1: 50, 2: 100) when a file has none
@@ -187,7 +190,7 @@ struct Config
     int autoIndex;      // games the browser started by itself so far
     u32 browserAt;      // browserat=N: back to the ROM list at VI N (as the menu's "Back to the ROM list")
     int xenia;          // xenia=1: running in Xenia (no FPSCR access, no return to the dashboard)
-    char lang[8];       // lang=en|es|de|fr|ar|pt|ru: the menus' language (settings.ini; empty: not chosen yet)
+    char lang[8];       // lang=en|es|de|fr|ar|pt|ru|it|zh-cn|zh-tw: the menus' language (settings.ini; empty: not chosen yet)
     char uiLang[8];     // uilang=CODE (laika64dev.ini, checks): this language whatever settings.ini says, no language list
     int langPick;       // langpick=1: the language list at start even when a language is set (checks); 2..8: on LANG_* N-2
     int langAuto;       // langauto=MS: the language list confirms its selection by itself after MS ms (checks)

@@ -9,7 +9,7 @@
 //   /v1/register?tag=&country=&avatar=        -> OK <token>   (the console's secret from then on)
 //   /v1/profile?g=&t=&country=&avatar=
 //   /v1/whereami                              OK <country> (the country the request comes from)
-//   /v1/ping?g=&t=&status=&since=&ms=&conn=&room=
+//   /v1/ping?g=&t=&status=&since=&ms=&conn=&room=&art=
 //                                             "still here"; status: "" or the game played; ms: its time to the
 //                                             server and back; conn: 1 cable, 2 Wi-Fi (0 not known; not sent: kept
 //                                             as 3, a LAIKA before 2.1); room: 1 in a
@@ -45,17 +45,24 @@
 //                                             in parts "L\t<version>\t<part>\t<parts>\n<lines>"; "p" now and then
 //                                             (answered "q")
 //   /v1/invite?g=&t=&to=&code=                invites a player to the room `code` (waiting): told at once through
-//                                             its inbox ("OK live"), or when it next opens one ("OK later")
-//   /v1/inbox?g=&t=                           WebSocket kept open by each console: the server sends through it
-//                                             "invite\t<from>\t<game>\t<code>\t<room>" as soon as one is made;
+//                                             its inbox ("OK live"; "OK game": only LAIKA Launch's plugin heard it,
+//                                             over another game), or when it next opens one ("OK later")
+//   /v1/inbox?g=&t=[&w=1]                    WebSocket kept open by each console (w=1: LAIKA Launch's plugin, notices only:
+//                                             an invitation still waits for LAIKA 64): the server sends through it
+//                                             "invite\t<from>\t<game>\t<code>\t<room>" as soon as one is made,
+//                                             "dm\t<from>" a message, "friend\t<name>" a friend come online;
 //                                             the console sends "p" every half minute (answered "q")
 //   /v1/played?g=&t=&code=&game=&minutes=     after a game
 //   /v1/stats?g=&t=&name=                     total minutes, games, rank, friend (1 friends), days friends (-1 not known),
 //                                             games played together, avatar, country, online, status, ms, conn, in a room;
 //                                             then "game minutes code" per game (the code "NALE / 1234ABCD": its box art)
-//   /v1/rank?g=&t=&offset=                    position name country avatar minutes online
+//   /v1/rank?g=&t=&offset=                    position name country avatar minutes online (first 15: + favourite game, games, rivals, signed up)
 //   /v1/week?g=&t=&list=&offset=              this week's ranking by time online: days left, my place, my seconds; the
 //                                             top 10 (list=1: a page from offset) - place name country avatar seconds online
+//   /v1/played360?g=&t=&title=&name=&minutes= an Xbox 360 game's minutes (LAIKA Launch, measured by its plugin)
+//   /v1/top360?g=&t=&period=w|a&list=g|p      the Xbox 360 ranking (this week / all time): the games, "T place title name
+//                                             minutes players" + "M title minutes" mine; or the players, "P place name
+//                                             country avatar minutes topgame" + "Y place minutes" mine
 //   /v1/top?g=&t=&period=w|m|a                the most played games online - in rooms (this week, four weeks, all time):
 //                                             "T place code game minutes players lastweek", then "M code minutes" mine
 //   /v1/news?lang=                            date title text
@@ -136,6 +143,9 @@ const INBOX_QUIET_MS = 90000;    // an inbox connection silent this long (no "p"
 const INBOX_SOCKETS = 3;         // connections kept per player (its newest)
 const TOP_GAMES = 10;            // games in the most played (/v1/top)
 const TOP_CACHE_S = 3600;        // ... read once in this long
+const X360_TOP = 20;             // games / players in the Xbox 360 ranking (/v1/top360)
+const X360_CACHE_S = 1800;       // ... read once in this long
+const X360_WEEK_MAX = 7 * 24 * 60;   // a player's minutes with one game in one week, at most
 const LOBBY_GATHER_MS = 1000;    // the lobby's changes gathered this long, then sent as one
 const LOBBY_FRESH_MS = 30000;    // while consoles listen, the lobby looked at again this often (sent when it changed)
 const LOBBY_QUIET_MS = 90000;    // a lobby connection silent this long (no "p") is gone
@@ -349,6 +359,12 @@ async function profiles(cmd, q, request, env) {
     const { results } = await db.prepare("SELECT id, tag, avatar, text, at FROM chat WHERE id > ? ORDER BY id DESC LIMIT 40").bind(since).all();
     return ["OK", ...results.reverse().map((m) => [m.id, m.tag, m.avatar, m.text, Math.max(0, t - m.at)].join("	"))];
   }
+  if (cmd === "lobby" && q.has("v")) {
+    // "Has the lobby changed?" (LAIKA 64 asks it every 8 s): "no" told before the sign-in's D1 read - it says nothing
+    // of anyone. Changed: on below, signed in, its rows read (2026-12-23: these reads were 43k of the day's 47k).
+    const v = await lobbyVersion(env);
+    if (v >= 0 && String(v) === q.get("v")) return ["OK", "S	" + v];
+  }
   const w = await who(db, q);
   if (w === null) return ["ERR auth"];
   if (w.id === BANNED) return ["ERR banned"];
@@ -367,27 +383,37 @@ async function profiles(cmd, q, request, env) {
       // The time played as the server sees it (playbank): the time since the last ping, when a game was open then or
       // is now (at most PLAY_STEP_S a ping; the bank at most PLAY_BANK_S). /v1/played takes its minutes from it.
       const status = clean(q.get("status"), 40);
+      // art: the box art key of what it plays (LAIKA 64 3.7.4+; "" in the menus or from an older one)
+      const art = status ? clean(q.get("art") ?? "", 16) : "";
       // The lobby's players change when this one comes online, plays something else or goes in or out of a room.
-      const was = await db.prepare("SELECT seen, status, room FROM users WHERE id = ?").bind(me).first();
+      const was = await db.prepare("SELECT seen, status, room, name FROM users WHERE id = ?").bind(me).first();
       if (!was || dayOf(was.seen) !== dayOf(t)) await db.prepare("INSERT OR IGNORE INTO daily (day, user) VALUES (?, ?)").bind(dayOf(t), me).run();
       const moved = !was || t - was.seen >= ONLINE_S || was.status !== status || was.room !== (q.get("room") === "1" ? 1 : 0);
       // playing: since when it plays what its status says (kept while the status stays; 0 when it plays nothing).
-      await db.prepare("UPDATE users SET playbank = MIN(?, playbank + CASE WHEN (status <> '' AND status <> ?) OR ? <> '' THEN MAX(0, MIN(? - seen, ?)) ELSE 0 END), " +
-        "playing = CASE WHEN ? = '' THEN 0 WHEN status = ? AND playing > 0 THEN playing ELSE ? END, " +
-        "seen = ?, status = ?, ms = ?, conn = ?, room = ?, country = CASE WHEN ? <> '--' THEN ? ELSE country END WHERE id = ?")
-        .bind(PLAY_BANK_S, LAUNCH_STATUS, status, t, PLAY_STEP_S, status, status, t, t, status, ms, conn, q.get("room") === "1" ? 1 : 0, cc, cc, me).run();
+      // (LAIKA Launch pings too since 2026-12-22, its status LAUNCH_STATUS: never play time, nor a "playing since")
+      await db.prepare("UPDATE users SET playbank = MIN(?, playbank + CASE WHEN (status <> '' AND status <> ?) OR (? <> '' AND ? <> ?) THEN MAX(0, MIN(? - seen, ?)) ELSE 0 END), " +
+        "playing = CASE WHEN ? = '' OR ? = ? THEN 0 WHEN status = ? AND playing > 0 THEN playing ELSE ? END, " +
+        "seen = ?, status = ?, plat = 0, ms = ?, conn = ?, room = ?, country = CASE WHEN ? <> '--' THEN ? ELSE country END, art = ? WHERE id = ?")
+        .bind(PLAY_BANK_S, LAUNCH_STATUS, status, status, LAUNCH_STATUS, t, PLAY_STEP_S, status, status, LAUNCH_STATUS, status, t, t, status, ms, conn,
+              q.get("room") === "1" ? 1 : 0, cc, cc, art, me).run();
       if (moved) await lobbyBump(env);
       const since = Math.max(0, parseInt(q.get("since") ?? "0", 10) || 0);
       const [friends, asked, msgs] = await db.batch([
-        db.prepare("SELECT u.name, u.seen, u.avatar FROM friends f JOIN users u ON u.id = f.friend WHERE f.user = ?").bind(me),
+        db.prepare("SELECT u.id, u.name, u.seen, u.avatar FROM friends f JOIN users u ON u.id = f.friend WHERE f.user = ?").bind(me),
         db.prepare("SELECT u.name, u.avatar FROM requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ? ORDER BY r.at LIMIT 20").bind(me),
-        db.prepare("SELECT d.id, u.name, d.text FROM dm d JOIN users u ON u.id = d.from_id WHERE d.to_id = ? AND d.id > ? ORDER BY d.id LIMIT 20").bind(me, since),
+        db.prepare("SELECT d.id, u.name, d.text, d.got FROM dm d JOIN users u ON u.id = d.from_id WHERE d.to_id = ? AND d.id > ? ORDER BY d.id LIMIT 20").bind(me, since),
       ]);
+      // Just come online (unseen for ONLINE_S): its friends told through their inboxes, "friend\t<name>" (LAIKA Launch's
+      // plugin shows it inside other games; LAIKA 64 ignores the line). Said live only, nothing kept; 40 friends at most.
+      if (was && t - was.seen >= ONLINE_S && friends.results.length) {
+        await Promise.allSettled(friends.results.slice(0, 40).map((f) => env.INBOX.get(env.INBOX.idFromName("u" + f.id))
+          .fetch("https://inbox/push?" + new URLSearchParams({ from: String(me), line: "friend\t" + was.name, kind: "dm" }))));
+      }
       // The messages handed to this console: delivered (the sender's two grey ticks).
       if (msgs.results.length)
         await db.prepare("UPDATE dm SET got = ? WHERE to_id = ? AND got = 0 AND id <= ?").bind(t, me, msgs.results[msgs.results.length - 1].id).run();
       return ["OK", ...(cc !== "--" ? ["c\t" + cc] : []), ...(latest ? ["u\t" + latest] : []), ...friends.results.map((f) => ["f", f.name, t - f.seen < ONLINE_S ? 1 : 0, f.avatar].join("\t")),
-        ...asked.results.map((r) => ["r", r.name, r.avatar].join("\t")), ...msgs.results.map((m) => ["m", m.id, m.name, m.text].join("\t"))];
+        ...asked.results.map((r) => ["r", r.name, r.avatar].join("\t")), ...msgs.results.map((m) => ["m", m.id, m.name, m.text, m.got ? 1 : 0].join("\t"))];   // (1: told already - the plugin)
     }
     case "rename": {
       const tag = q.get("tag") ?? "";
@@ -467,7 +493,7 @@ async function profiles(cmd, q, request, env) {
       // Each player this one has messages with, the newest conversation first: who (online, playing what, a friend),
       // the last message (how long ago, whether it is this player's, its text) and theirs not read yet.
       const { results } = await db.prepare("SELECT u.id, u.name, u.country, u.avatar, u.seen, u.status, m.text, m.from_id, m.at, " +
-        "(SELECT COUNT(*) FROM dm x INDEXED BY dm_to WHERE x.to_id = ?1 AND x.from_id = u.id AND x.seen = 0) AS unread, " +   // (by its receiver: LAIKA sent thousands)
+        "(SELECT COUNT(*) FROM dm x INDEXED BY dm_to_from WHERE x.to_id = ?1 AND x.from_id = u.id AND x.seen = 0) AS unread, " +   // (receiver, sender, seen: a few rows - not dm_from, LAIKA sent thousands)
         "EXISTS (SELECT 1 FROM friends f WHERE f.user = ?1 AND f.friend = u.id) AS fr " +
         "FROM (SELECT other, MAX(id) AS last FROM (SELECT to_id AS other, id FROM dm WHERE from_id = ?1 UNION ALL SELECT from_id, id FROM dm WHERE to_id = ?1) GROUP BY other) c " +   // (each side by its index)
         "JOIN dm m ON m.id = c.last JOIN users u ON u.id = c.other ORDER BY m.id DESC LIMIT 40").bind(me).all();
@@ -494,12 +520,16 @@ async function profiles(cmd, q, request, env) {
       const last = await db.prepare("SELECT MAX(at) AS at FROM dm WHERE from_id = ?").bind(me).first();
       if (last && last.at && t - last.at < 1) return ["ERR busy"];
       await db.prepare("INSERT INTO dm (from_id, to_id, at, text) VALUES (?, ?, ?, ?)").bind(me, other.id, t, text).run();
-      // Told at once through the other's inbox ("dm\t<from>": a LAIKA 3.6.9 asks for it then; older ones wait for
-      // their next ping, as before). Not kept for later: the ping brings it anyway.
+      // Told at once through the other's inbox ("dm\t<from>\t<text>": a LAIKA 3.6.9 asks for it then; older ones wait
+      // for their next ping, as before; LAIKA Launch's plugin shows the text over the game, 12-24). Not kept for later:
+      // the ping brings it anyway.
       try {
         const who = await db.prepare("SELECT name FROM users WHERE id = ?").bind(me).first();
-        await env.INBOX.get(env.INBOX.idFromName("u" + other.id))
-          .fetch("https://inbox/push?" + new URLSearchParams({ from: String(me), line: "dm\t" + who.name, kind: "dm" }));
+        const res = await env.INBOX.get(env.INBOX.idFromName("u" + other.id))
+          .fetch("https://inbox/push?" + new URLSearchParams({ from: String(me), line: "dm\t" + who.name + "\t" + text, kind: "dm" }));
+        // shown over a game by LAIKA Launch's plugin: delivered now (the ping's "m" then says it was told already)
+        if ((await res.text()) === "game")
+          await db.prepare("UPDATE dm SET got = ? WHERE to_id = ? AND from_id = ? AND got = 0 AND at = ?").bind(t, other.id, me, t).run();
       } catch (e) {}
       return ["OK"];
     }
@@ -613,6 +643,74 @@ async function profiles(cmd, q, request, env) {
       }
       return ["OK", ...lines, ...mine.map((r) => ["M", r.code, r.m].join("\t"))];
     }
+    case "played360": {
+      // An Xbox 360 game's minutes, from LAIKA Launch (its plugin measured them): added to this week's (one sitting a
+      // day at most; a week's at most X360_WEEK_MAX), its name kept the first time.
+      const title = (q.get("title") ?? "").toUpperCase();
+      if (!/^[0-9A-F]{8}$/.test(title)) return ["ERR title"];
+      const minutes = Math.max(0, Math.min(parseInt(q.get("minutes") ?? "0", 10) || 0, 24 * 60));
+      if (!minutes) return ["OK"];
+      const name = clean(q.get("name"), 48);
+      const steps = [db.prepare("INSERT INTO x360_week (week, title, user, minutes) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT (week, title, user) DO UPDATE SET minutes = MIN(?, minutes + excluded.minutes)").bind(weekOf(t), title, me, minutes, X360_WEEK_MAX)];
+      if (name) steps.push(db.prepare("INSERT INTO x360_names (title, name) VALUES (?, ?) ON CONFLICT (title) DO NOTHING").bind(title, name));
+      await db.batch(steps);
+      return ["OK"];
+    }
+    case "top360": {
+      // The Xbox 360 ranking: this week (w) or all time (a); the games (list=g: "T place title name minutes players",
+      // then "M title minutes" this player's own) or the players (list=p: "P place name country avatar minutes
+      // topgame", then "Y place minutes" this player's, place 0 when out of the list). Read once in X360_CACHE_S.
+      const period = q.get("period") === "a" ? "a" : "w", list = q.get("list") === "p" ? "p" : "g";
+      const key = "x3" + period + list, wk = weekOf(t);
+      const when = period === "w" ? " WHERE week = " + wk : "";
+      let body = null;
+      const cached = await db.prepare("SELECT at, body FROM top_cache WHERE period = ?").bind(key).first();
+      if (cached && t - cached.at < X360_CACHE_S) body = cached.body;
+      else {
+        if (list === "g") {
+          const { results: top } = await db.prepare("SELECT title, SUM(minutes) AS m, COUNT(DISTINCT user) AS n FROM x360_week" + when +
+            " GROUP BY title ORDER BY m DESC LIMIT " + X360_TOP).all();
+          const names = new Map();
+          if (top.length) {
+            const { results } = await db.prepare("SELECT title, name FROM x360_names WHERE title IN (" + top.map(() => "?").join(",") + ")")
+              .bind(...top.map((r) => r.title)).all();
+            results.forEach((r) => names.set(r.title, r.name));
+          }
+          body = top.map((r, i) => ["T", i + 1, r.title, names.get(r.title) ?? r.title, r.m, r.n].join("\t")).join("\n");
+        } else {
+          const { results: top } = await db.prepare("SELECT x.user, SUM(x.minutes) AS m, u.name, u.country, u.avatar FROM x360_week x " +
+            "JOIN users u ON u.id = x.user" + (period === "w" ? " WHERE x.week = " + wk : "") + " GROUP BY x.user ORDER BY m DESC LIMIT " + X360_TOP).all();
+          // each one's most played game (in the same period)
+          const best = new Map();
+          if (top.length) {
+            const { results } = await db.prepare("SELECT x.user, x.title, SUM(x.minutes) AS m, n.name FROM x360_week x LEFT JOIN x360_names n ON n.title = x.title " +
+              "WHERE x.user IN (" + top.map(() => "?").join(",") + ")" + (period === "w" ? " AND x.week = " + wk : "") + " GROUP BY x.user, x.title")
+              .bind(...top.map((r) => r.user)).all();
+            for (const r of results) {
+              const b = best.get(r.user);
+              if (!b || r.m > b.m) best.set(r.user, { m: r.m, name: r.name ?? r.title });
+            }
+          }
+          body = top.map((r, i) => ["P", i + 1, r.name, r.country, r.avatar, r.m, best.get(r.user)?.name ?? ""].join("\t")).join("\n");
+        }
+        await db.prepare("INSERT INTO top_cache (period, at, body) VALUES (?, ?, ?) ON CONFLICT (period) DO UPDATE SET at = excluded.at, body = excluded.body")
+          .bind(key, t, body).run();
+      }
+      const lines = body ? body.split("\n") : [];
+      if (list === "g") {
+        const titles = lines.map((l) => l.split("\t")[2]);
+        if (!titles.length) return ["OK"];
+        const { results: mine } = await db.prepare("SELECT title, SUM(minutes) AS m FROM x360_week WHERE user = ?" + (period === "w" ? " AND week = " + wk : "") +
+          " AND title IN (" + titles.map(() => "?").join(",") + ") GROUP BY title").bind(me, ...titles).all();
+        return ["OK", ...lines, ...mine.map((r) => ["M", r.title, r.m].join("\t"))];
+      }
+      // this player's own: its minutes, and its place when in the list
+      const own = await db.prepare("SELECT SUM(minutes) AS m FROM x360_week WHERE user = ?" + (period === "w" ? " AND week = " + wk : "")).bind(me).first();
+      const meName = (await db.prepare("SELECT name FROM users WHERE id = ?").bind(me).first())?.name ?? "";
+      const place = lines.findIndex((l) => l.split("\t")[2] === meName) + 1;
+      return ["OK", ...lines, ["Y", place, own?.m ?? 0].join("\t")];
+    }
     case "stats": {
       const who = await db.prepare("SELECT id, minutes, avatar, country, seen, status, ms, conn, room FROM users WHERE lower = ?")
         .bind((q.get("name") ?? "").toLowerCase()).first();
@@ -664,23 +762,102 @@ async function profiles(cmd, q, request, env) {
       const week = weekOf(t), list = q.get("list") === "1";
       const offset = list ? Math.max(0, parseInt(q.get("offset") ?? "0", 10) || 0) : 0;
       const [top, mine] = await db.batch([
-        db.prepare("SELECT u.name, u.country, u.avatar, u.seen, w.seconds FROM weekly w JOIN users u ON u.id = w.user WHERE w.week = ? " +
+        db.prepare("SELECT u.id, u.name, u.country, u.avatar, u.seen, u.created, w.seconds FROM weekly w JOIN users u ON u.id = w.user WHERE w.week = ? " +
           "ORDER BY w.seconds DESC, w.user LIMIT ? OFFSET ?").bind(week, list ? PAGE : WEEK_TOP, offset),
         db.prepare("SELECT seconds, (SELECT COUNT(*) FROM weekly o WHERE o.week = ?1 AND o.seconds > w.seconds) AS above " +
           "FROM weekly w WHERE w.week = ?1 AND w.user = ?2").bind(week, me),
       ]);
       const m = mine.results[0], left = Math.max(1, Math.ceil((MONDAY0 + (week + 1) * WEEK_S - t) / 86400));
+      // (12-24) the list's first RANK_X with the ranking's table fields too (rankExtras)
+      const extra = list && offset === 0 ? await rankExtras(db, top.results.slice(0, RANK_X).map((u) => u.id), "rankxw") : {};
       return ["OK\t" + [left, m ? m.above + 1 : 0, m ? m.seconds : 0].join("\t"),
-        ...top.results.map((u, i) => [offset + i + 1, u.name, u.country, u.avatar, u.seconds, t - u.seen < ONLINE_S ? 1 : 0].join("\t"))];
+        ...top.results.map((u, i) => {
+          const row = [offset + i + 1, u.name, u.country, u.avatar, u.seconds, t - u.seen < ONLINE_S ? 1 : 0], x = extra[u.id];
+          if (x) row.push((x.fav || "").replace(/[\t\n]/g, " "), x.games || 0, x.rivals || 0, u.created || 0);
+          return row.join("\t");
+        })];
     }
     case "rank": {
       const offset = Math.max(0, parseInt(q.get("offset") ?? "0", 10) || 0);
-      const { results } = await db.prepare("SELECT name, country, avatar, minutes, seen FROM users WHERE minutes > 0 ORDER BY minutes DESC, id LIMIT ? OFFSET ?")
-        .bind(PAGE, offset).all();
-      return ["OK", ...results.map((u, i) => [offset + i + 1, u.name, u.country, u.avatar, u.minutes, t - u.seen < ONLINE_S ? 1 : 0].join("\t"))];
+      const online = q.get("online") === "1";   // (12-24: the ranking's Online tab - those online now, most hours first)
+      const { results } = await db.prepare("SELECT id, name, country, avatar, minutes, seen, created FROM users WHERE " +
+        (online ? "seen > " + (t - ONLINE_S) : "minutes > 0") + " ORDER BY minutes DESC, id LIMIT ? OFFSET ?").bind(PAGE, offset).all();
+      // (12-24, the ranking as a table) after the six fields the first RANK_X also bring their favourite game, the games
+      // played together summed over their rivals (a game of four counts once a rival), how many rivals and when they
+      // signed up: worked out in two queries for all of them and kept an hour in top_cache, so a ranking costs no more.
+      const extra = offset === 0 ? await rankExtras(db, results.slice(0, RANK_X).map((u) => u.id), online ? "rankxo" : "rankx") : {};
+      return ["OK", ...results.map((u, i) => {
+        const row = [offset + i + 1, u.name, u.country, u.avatar, u.minutes, t - u.seen < ONLINE_S ? 1 : 0];
+        const x = extra[u.id];
+        if (x) row.push((x.fav || "").replace(/[\t\n]/g, " "), x.games || 0, x.rivals || 0, u.created || 0);
+        return row.join("\t");
+      })];
     }
   }
   return ["ERR command"];
+}
+
+// The ranking's table (12-24): for these players their most played game, the games played together summed over their
+// rivals and how many rivals; read once an hour (top_cache "rankx", "rankxw" this week's, "rankxo" those online), the
+// same players asked meanwhile served from it (anyone new in the list: read again).
+const RANK_X = 15;
+// A game's name fit to show (12-24): the ROMs' own names vary ("SMASHREMIX", "SR.E.0.6.0", "SMASHR~1", "THE LEGEND OF
+// ZELDA") - known hacks by their checksum, then the best name any player's copy gave that game, tidied: all capitals to
+// title case, "Majora's Mask, The" to "The Majora's Mask"... (short DOS names and version strings are never the best).
+const GAME_NAMES = { "61751D6A": "Smash Remix Extra", "34EE4749": "Smash Remix", "916B8B5B": "Super Smash Bros.", "5AA667A2": "Smash Extra",
+  "EC7011B7": "The Legend of Zelda: Ocarina of Time", "5354631C": "The Legend of Zelda: Majora's Mask" };
+function nameScore(name) {
+  if (/~\d/.test(name) || /^[A-Z]{1,4}[.\-]/.test(name) || /^[a-z0-9.\-]+$/.test(name)) return 0;   // SMASHR~1, SR.E.0.6.0, oot-ntsc-1.0
+  if (name === name.toUpperCase()) return 1;   // all capitals
+  return 2;
+}
+function tidyGame(name) {
+  let s = String(name || "").trim();
+  const the = /^(.*), The(.*)$/.exec(s);
+  if (the) s = "The " + the[1] + the[2];
+  if (s.length > 3 && s === s.toUpperCase() && /[A-Z]/.test(s))
+    s = s.toLowerCase().replace(/(^|[\s:\-(])([a-z])/g, (m, a, b) => a + b.toUpperCase());
+  return s;
+}
+async function bestNames(db, codes) {
+  const out = {};
+  if (!codes.length) return out;
+  const { results } = await db.prepare(`SELECT code, game, SUM(minutes) AS m FROM played WHERE code IN (${codes.map(() => "?").join(",")}) GROUP BY code, game`)
+    .bind(...codes).all();
+  const best = {};
+  for (const r of results) {
+    const s = nameScore(r.game), b = best[r.code];
+    if (!b || s > b.s || (s === b.s && r.m > b.m)) best[r.code] = { s, m: r.m, game: r.game };
+  }
+  for (const code of codes) {
+    const crc = String(code).split("/").pop().trim().toUpperCase();
+    out[code] = GAME_NAMES[crc] || tidyGame(best[code] ? best[code].game : "");
+  }
+  return out;
+}
+async function rankExtras(db, ids, key = "rankx") {
+  if (!ids.length) return {};
+  const t = now();
+  key += "2";   // (the tidy names since 12-24: the caches before them not read)
+  const cached = await db.prepare("SELECT at, body FROM top_cache WHERE period = ?").bind(key).first();
+  if (cached && t - cached.at < 3600) {
+    const body = JSON.parse(cached.body);
+    if (ids.every((id) => body[id])) return body;
+  }
+  const marks = ids.map(() => "?").join(",");
+  const [fav, mates] = await db.batch([
+    db.prepare(`SELECT user, code, MAX(m) AS m FROM (SELECT user, code, SUM(minutes) AS m FROM played WHERE user IN (${marks}) GROUP BY user, code) GROUP BY user`).bind(...ids),
+    db.prepare(`SELECT who, SUM(games) AS games, COUNT(*) AS rivals FROM (SELECT a AS who, games FROM together UNION ALL ` +
+      `SELECT b AS who, games FROM together) WHERE who IN (${marks}) GROUP BY who`).bind(...ids),
+  ]);
+  const body = {};
+  for (const id of ids) body[id] = { fav: "", games: 0, rivals: 0 };
+  const names = await bestNames(db, [...new Set(fav.results.map((r) => r.code))]);
+  for (const r of fav.results) body[r.user].fav = names[r.code] || "";
+  for (const r of mates.results) { body[r.who].games = r.games; body[r.who].rivals = r.rivals; }
+  await db.prepare("INSERT INTO top_cache (period, at, body) VALUES (?, ?, ?) ON CONFLICT (period) DO UPDATE SET at = excluded.at, body = excluded.body")
+    .bind(key, t, JSON.stringify(body)).run();
+  return body;
 }
 
 // Two players friends both ways; what either had asked is answered.
@@ -716,32 +893,38 @@ async function latestRelease() {
 // of every dashboard asks this every 30 s: the answer is kept that long by each isolate (the Cache API does nothing on
 // workers.dev), so D1 is read at most twice a minute per isolate, and the lobby's Durable Object never.
 const LAUNCH_KEEP_MS = 30000;
-let launchCache = { at: 0, lines: null };
+let launchCache = { at: 0, lines: null, plat: null };
 
 // A LAIKA Launch linked to an account (its device token, sent with the list every two minutes): the player online,
 // "LAIKA Launch" as what it is doing. Written at most every 100 s, the lobby told only when it comes online or changes;
 // LAIKA 64 itself, on (it pinged lately with another status), is left as it is. The time there is never play time
 // (the ping's playbank skips LAUNCH_STATUS).
 const LAUNCH_STATUS = "LAIKA Launch";
+// s=<name>: an Xbox 360 game LAIKA Launch's plugin sees playing (LAUNCH itself is closed then): that game as what the
+// player is doing, "playing since" kept while it stays the same - shown as LAIKA 64's games are (2026-12-23).
 async function launchPresence(q, env) {
   const db = env.DB, t = now();
   const w = await who(db, q);
   if (!w || w.id === BANNED) return;
+  const game = clean(q.get("s") ?? "", 40), status = game || LAUNCH_STATUS;
   const was = await db.prepare("SELECT seen, status FROM users WHERE id = ?").bind(w.id).first();
   if (!was) return;
-  if (was.status !== LAUNCH_STATUS && t - was.seen < 150) return;   // (LAIKA 64 on, somewhere: its own word stands)
-  if (was.status === LAUNCH_STATUS && t - was.seen < 100) return;
-  await db.prepare("UPDATE users SET seen = ?, status = ?, room = 0, playing = 0 WHERE id = ?").bind(t, LAUNCH_STATUS, w.id).run();
-  if (t - was.seen >= ONLINE_S || was.status !== LAUNCH_STATUS) await lobbyBump(env);
+  if (was.status !== LAUNCH_STATUS && was.status !== status && t - was.seen < 150) return;   // (LAIKA 64 on, somewhere: its own word stands)
+  if (was.status === status && t - was.seen < 100) return;
+  await db.prepare("UPDATE users SET seen = ?, status = ?, plat = ?, room = 0, art = '', playing = CASE WHEN ? = '' THEN 0 WHEN status = ? AND playing > 0 THEN playing ELSE ? END WHERE id = ?")
+    .bind(t, status, game ? 1 : 0, game, status, t, w.id).run();
+  if (t - was.seen >= ONLINE_S || was.status !== status) await lobbyBump(env);
 }
 
-async function launchList(env) {
-  if (launchCache.lines && Date.now() - launchCache.at < LAUNCH_KEEP_MS) return launchCache.lines;
+// plat: the U lines with what the game is played on at their end, 0 LAIKA 64, 1 Xbox 360 (LAUNCH after 1.5.1 asks
+// with p=1; 1.5.x's reader holds 9 fields of a line and would write past them).
+async function launchList(env, plat) {
+  if (launchCache.lines && Date.now() - launchCache.at < LAUNCH_KEEP_MS) return plat ? launchCache.plat : launchCache.lines;
   const db = env.DB, t = now();
   const [rooms, online, count, said] = await db.batch([
     db.prepare("SELECT host, avatar, players, size, game, name, locked, started, tags FROM rooms WHERE updated > ? OR (started > 0 AND updated > ?) " +
       "ORDER BY started, updated DESC LIMIT 30").bind(t - ROOM_LIST_S, t - ROOM_LIST_PLAY_S),
-    db.prepare("SELECT name, country, avatar, status, room, playing FROM users WHERE seen > ? AND banned < ? ORDER BY (status <> '') DESC, room DESC, lower LIMIT ?")
+    db.prepare("SELECT name, country, avatar, status, room, playing, ms, minutes, plat FROM users WHERE seen > ? AND banned < ? ORDER BY (status <> '') DESC, room DESC, lower LIMIT ?")
       .bind(t - ONLINE_S, t, LOBBY_USERS),
     db.prepare("SELECT COUNT(*) AS n FROM users WHERE seen > ? AND banned < ?").bind(t - ONLINE_S, t),
     // the general chat's newest message (LAIKA Launch's home shows it: no chat requests of its own while closed)
@@ -749,12 +932,14 @@ async function launchList(env) {
   ]);
   const waiting = rooms.results.filter((r) => !r.started), playing = rooms.results.filter((r) => r.started);
   const lines = ["OK", ["N", count.results[0].n, waiting.length, playing.length].join("	"),
-    ...online.results.map((u) => ["U", u.name, u.country, u.avatar, clean(u.status ?? "", 40), u.room ? 1 : 0, u.playing ? Math.max(0, t - u.playing) : 0].join("	")),
+    ...online.results.map((u) => ["U", u.name, u.country, u.avatar, clean(u.status ?? "", 40), u.room ? 1 : 0, u.playing ? Math.max(0, t - u.playing) : 0, u.ms ?? 0, u.minutes ?? 0].join("	")),   // (ms, minutes: LAUNCH 1.5)
     ...waiting.map((r) => ["R", r.host, r.avatar, r.players, r.size, clean(r.game ?? "", 60), clean(r.name ?? "", 40), r.locked ? 1 : 0].join("	")),
     ...playing.map((r) => ["G", clean(r.game ?? "", 60), Math.max(0, t - r.started), clean(r.tags ?? "", 120)].join("	")),
     ...said.results.map((m) => ["C", m.id, m.tag, m.avatar, m.text].join("	"))];
-  launchCache = { at: Date.now(), lines };
-  return lines;
+  const plats = new Map(online.results.map((u) => [u.name, u.plat ?? 0]));
+  const withPlat = lines.map((l) => l.startsWith("U	") ? l + "	" + (plats.get(l.split("	")[1]) ?? 0) : l);
+  launchCache = { at: Date.now(), lines, plat: withPlat };
+  return plat ? withPlat : lines;
 }
 
 // ---- The admin panel (/admin, admin.js): the helpers it shares with the rest ----
@@ -767,7 +952,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return admin(request, url, env);
-    const m = /^\/v1\/([a-z]+)$/.exec(url.pathname);
+    const m = /^\/v1\/([a-z0-9]+)$/.exec(url.pathname);   // (digits too: played360, top360)
     if (!m) return new Response("LAIKA 64 online\n", { headers: { "content-type": "text/plain" } });
     if (m[1] === "room") return room(request, url, env);
     if (m[1] === "inbox") return inbox(request, url, env);
@@ -775,7 +960,7 @@ export default {
     if (m[1] === "launch") {
       try {
         if (url.searchParams.get("t")) await launchPresence(url.searchParams, env);
-        return reply(await launchList(env));
+        return reply(await launchList(env, url.searchParams.get("p") === "1"));
       } catch (e) {
         console.log("launch failed: " + e);
         return reply(["ERR server"], 500);
@@ -806,7 +991,7 @@ export default {
 //     chat\t<tag>\t<text>                   a message of the room's chat (in the game too)
 //     left\t<tag>\t<why>                    from 6 on: a player went (before the new "players"); why: "left" (by
 //                                           itself), "nogame" (no such ROM), "gone" (silent too long), "kicked"
-//     count\t<seconds>                       the host started: the game begins in that many seconds
+//     count\t<seconds>                       the host started: the game begins in that many seconds (0: it called it off)
 //     start\t<players>\t<port>\t<local>\t<owners>   the game starts: how many play, this console's first N64 port
 //                                           (1..), how many ports it has, each port's console ("1,1,3")
 //     status\t<port>\t<tag>\t<what>         in the game: a player opened ("menu") or left ("play") its menu
@@ -819,7 +1004,8 @@ export default {
 // &locked=<0|1>: a console of a game the room lost while it played on directly; the room made again if gone.)
 // and takes "chat\t<text>", "ping\t<n>", "rtt\t<ms>" (its time to the server, measured with the pings),
 // "bye\t<why>" (why it is about to close: "nogame") from anyone, "local\t<1-3>" (how many play on it) before the game, "status\t<what>", "p2p\t<what>" and "back" in
-// the game, and "start" (two players at least) and "kick\t<place>" from
+// the game, and "start" (two players at least; "start\t<seconds>": its countdown, 3-10 - LAIKA 64's VS, 2026-12-24),
+// "cancel" (while it counts) and "kick\t<place>" from
 // the host before the game. A player put out ("kicked") may come back. From the start on every binary
 // message of a console goes to all the others in the game with its first byte set to the sender's port:
 // LAIKA's netplay messages (main.cpp NetMsg, whose type is small). A console that leaves the game is told
@@ -881,7 +1067,9 @@ async function inbox(request, url, env) {
   const me = await user(env.DB, url.searchParams);
   if (me === null) return refuse("auth");
   if (me === BANNED) return refuse("banned");
-  return env.INBOX.get(env.INBOX.idFromName("u" + me)).fetch("https://inbox/open", request);
+  // w=1: LAIKA Launch's plugin, only to show notices inside other games - an invitation is kept for LAIKA 64 anyway
+  const watch = url.searchParams.get("w") === "1" ? "1" : "0";
+  return env.INBOX.get(env.INBOX.idFromName("u" + me)).fetch("https://inbox/open?w=" + watch, request);
 }
 
 export class Inbox {
@@ -915,23 +1103,30 @@ export class Inbox {
           ws.close(1000, "again");
         } catch (e) {}
       }
+      const watch = q.get("w") === "1";
       this.state.acceptWebSocket(pair[1]);
-      pair[1].serializeAttachment({ at: Date.now() });
-      // The invitations that came while no console listened, if still fresh.
-      const waiting = (await this.state.storage.get("waiting")) ?? [];
-      for (const w of waiting) if (Date.now() - w.at < INVITE_KEEP_MS) pair[1].send(w.line);
-      if (waiting.length) await this.state.storage.delete("waiting");
+      pair[1].serializeAttachment({ at: Date.now(), watch });
+      // The invitations that came while no console listened, if still fresh (not to LAIKA Launch's plugin: they wait
+      // for LAIKA 64, and the plugin, opened again, would say them twice).
+      if (!watch) {
+        const waiting = (await this.state.storage.get("waiting")) ?? [];
+        for (const w of waiting) if (Date.now() - w.at < INVITE_KEEP_MS) pair[1].send(w.line);
+        if (waiting.length) await this.state.storage.delete("waiting");
+      }
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     if (url.pathname === "/push") {
       const from = q.get("from") ?? "", line = q.get("line") ?? "";
       if (q.get("kind") === "dm") {
-        // A message: said to the consoles listening now, nothing kept (no gap: the messages have their own).
-        for (const ws of this.alive()) {
+        // A message: said to the consoles listening now, nothing kept (no gap: the messages have their own). "game":
+        // only LAIKA Launch's plugin heard it (shown over a game: LAIKA 64 does not say it again, 12-24).
+        const open = this.alive();
+        for (const ws of open) {
           try {
             ws.send(line);
           } catch (e) {}
         }
+        if (open.length && !open.some((ws) => !ws.deserializeAttachment()?.watch)) return new Response("game");
         return new Response("ok");
       }
       if (Date.now() - (this.sent.get(from) ?? 0) < INVITE_GAP_MS) return new Response("busy");
@@ -942,7 +1137,11 @@ export class Inbox {
           ws.send(line);
         } catch (e) {}
       }
-      if (open.length) return new Response("live");
+      // told live to a LAIKA 64; with only the plugin listening (in another game) seen there and not kept for LAIKA 64
+      // (it said them all again on opening, 12-24): the sender hears "game" (LAIKA 64 of 12-24 says "sent"; older
+      // ones "later"); with nobody listening it waits for the next inbox
+      if (open.some((ws) => !ws.deserializeAttachment()?.watch)) return new Response("live");
+      if (open.length) return new Response("game");
       const waiting = ((await this.state.storage.get("waiting")) ?? []).filter((w) => Date.now() - w.at < INVITE_KEEP_MS).slice(-4);
       waiting.push({ at: Date.now(), line });
       await this.state.storage.put("waiting", waiting);
@@ -977,13 +1176,13 @@ async function lobbyRows(db, t, since) {
       "ORDER BY r.started, r.updated DESC LIMIT 60")
       .bind(t - ROOM_LIST_S, t - ROOM_LIST_PLAY_S),
     db.prepare("SELECT id, tag, avatar, text, at FROM chat WHERE id > ? ORDER BY id DESC LIMIT 30").bind(since),
-    db.prepare("SELECT name, country, avatar, status, room, ms, conn, playing FROM users WHERE seen > ? ORDER BY (status <> '') DESC, room DESC, lower LIMIT ?")
+    db.prepare("SELECT name, country, avatar, status, room, ms, conn, playing, plat, art FROM users WHERE seen > ? ORDER BY (status <> '') DESC, room DESC, lower LIMIT ?")
       .bind(t - ONLINE_S, LOBBY_USERS),
   ]);
   return [
     ...rooms.results.filter((r) => !r.started).map((r) => ["R", r.code, r.host, r.avatar, r.players, r.game, r.name, r.locked, r.size, r.ms ?? 0, r.art, r.crc ?? "", r.lan ?? 0].join("\t")),
     ...rooms.results.filter((r) => r.started).map((r) => ["G", r.code, r.game, Math.max(0, t - r.started), r.tags, r.art].join("\t")),
-    ...online.results.map((u) => ["U", u.name, u.country, u.avatar, u.status, u.room, u.ms, u.conn, u.playing ? Math.max(0, t - u.playing) : 0].join("\t")),
+    ...online.results.map((u) => ["U", u.name, u.country, u.avatar, u.status, u.room, u.ms, u.conn, u.playing ? Math.max(0, t - u.playing) : 0, u.plat ?? 0, u.art ?? ""].join("\t")),   // (art: 2026-12-24)
     ...chat.results.reverse().map((m) => ["C", m.id, m.tag, m.avatar, m.text, Math.max(0, t - m.at)].join("\t"))];
 }
 
@@ -1478,13 +1677,22 @@ export class Room {
         this.roster();
         if (!this.playing().length) this.reopen();
         else this.list();
-      } else if (!this.started && host && data === "start" && this.players.length >= 2 && !this.counting) {
+      } else if (!this.started && host && (data === "start" || data.startsWith("start\t")) && this.players.length >= 2 && !this.counting) {
+        const secs = Math.min(10, Math.max(ROOM_COUNTDOWN_S, parseInt(data.slice(6), 10) || ROOM_COUNTDOWN_S));
+        const count = (this.countId = (this.countId ?? 0) + 1);
         this.counting = true;
-        for (const o of this.players) this.send(o, "count\t" + ROOM_COUNTDOWN_S);
-        setTimeout(() => {
+        for (const o of this.players) this.send(o, "count\t" + secs);
+        this.countTimer = setTimeout(() => {
+          if (count !== this.countId) return;   // (called off meanwhile)
           if (this.open && !this.started && this.players.length >= 2) this.start();
           else this.counting = false;
-        }, ROOM_COUNTDOWN_S * 1000);
+        }, secs * 1000);
+      } else if (!this.started && host && data === "cancel" && this.counting) {
+        // The host called the start off (B during the countdown): back to the lobby, every console told.
+        this.countId = (this.countId ?? 0) + 1;
+        clearTimeout(this.countTimer);
+        this.counting = false;
+        for (const o of this.players) this.send(o, "count\t0");
       } else if (!this.started && host && data.startsWith("kick\t")) {
         // Out of the room, not banned: it may come back.
         const o = this.players[parseInt(data.slice(5), 10)];

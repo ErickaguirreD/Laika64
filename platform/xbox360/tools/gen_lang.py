@@ -7,7 +7,8 @@ reference) and checks every language before writing anything:
   - the same %d / %s in the same order (they are filled by sprintf);
   - button prompts ("A:Select|B:Back") with the same buttons as English, and
     labels without ':' or '|';
-  - every character in the menu font (xb_ui_atlas.h);
+  - every character in the menu font (xb_ui_atlas.h), Chinese ones in the
+    Chinese atlases (xb_ui_cjk.h: gen_cjk_atlas.py takes them from the texts);
   - the texts fit the places they are shown in (widths measured with the
     atlas's advances, as the console draws them).
 Arabic is turned into its joined presentation forms here (isolated, initial,
@@ -28,7 +29,7 @@ LANG_DIR = os.path.join(ROOT, "platform", "xbox360", "lang")
 ATLAS = os.path.join(ROOT, "platform", "xbox360", "xb_ui_atlas.h")
 OUT = os.path.join(ROOT, "platform", "xbox360", "xb_lang_table.h")
 # The order of the language list (and of LANG_* in xb_lang.h).
-LANGS = ["en", "es", "de", "fr", "ar", "pt", "ru", "it"]
+LANGS = ["en", "es", "de", "fr", "ar", "pt", "ru", "it", "zh-cn", "zh-tw"]
 
 # ---- Arabic shaping ----
 # Letter -> (isolated, final, initial, medial) presentation forms; None where
@@ -113,6 +114,11 @@ def shape_arabic(text):
 
 
 # ---- Reading ----
+def is_cjk(c):
+    """Chinese characters and their punctuation (not Arabic's presentation forms, U+FB50 on)."""
+    return 0x2E80 <= c <= 0x9FFF or 0xF900 <= c <= 0xFAFF or 0xFE30 <= c <= 0xFE4F or 0xFF00 <= c <= 0xFFEF
+
+
 def read_lang(code):
     path = os.path.join(LANG_DIR, code + ".txt")
     keys, texts = [], {}
@@ -160,7 +166,9 @@ def main():
 
     def width(text, size, bold):
         a = adv[1 if bold else 0]
-        return max(sum(a.get(ord(ch), a[ord("?")]) for ch in line) * size / base for line in text.split("\n"))
+        # Chinese: a full em each (Noto Sans CJK's advance).
+        return max(sum(base if is_cjk(ord(ch)) else a.get(ord(ch), a[ord("?")]) for ch in line) * size / base
+                   for line in text.split("\n"))
 
     btn_r, pill_h, hint = 15.0, 26.0, 19.0
 
@@ -218,7 +226,7 @@ def main():
             t = dict((k, shape_arabic(v)) for k, v in t.items())
         for k, v in t.items():
             for ch in v:
-                if ch != "\n" and ord(ch) not in adv[0]:
+                if ch != "\n" and ord(ch) not in adv[0] and not is_cjk(ord(ch)):
                     fail("%s: %s: %r (U+%04X) is not in the menu font" % (name, k, ch, ord(ch)))
         langs[code] = t
     if not ok:

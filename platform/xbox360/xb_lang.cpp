@@ -6,6 +6,7 @@
 #include <xtl.h>
 
 #include "../../core/pif/h64_padmap.h"
+#include "xb_ui.h"
 
 static int s_lang = LANG_EN;
 
@@ -18,7 +19,11 @@ const char *TrIn(int lang, int id)
 
 const char *Tr(int id) { return TrIn(s_lang, id); }
 int LangGet(void) { return s_lang; }
-void LangSet(int lang) { s_lang = lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN; }
+void LangSet(int lang)
+{
+    s_lang = lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN;
+    UiSetCjk(s_lang == LANG_ZH_TW);   // (the simplified glyphs otherwise: the language list shows both names)
+}
 int LangRtl(void) { return s_lang == LANG_AR; }
 const char *LangCode(int lang) { return s_langCode[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN]; }
 
@@ -40,6 +45,8 @@ int LangFromConsole(void)
     case XC_LANGUAGE_PORTUGUESE: return LANG_PT;
     case XC_LANGUAGE_RUSSIAN: return LANG_RU;
     case XC_LANGUAGE_ITALIAN: return LANG_IT;
+    case XC_LANGUAGE_SCHINESE: return LANG_ZH_CN;
+    case XC_LANGUAGE_TCHINESE: return LANG_ZH_TW;
     }
     return LANG_EN;
 }

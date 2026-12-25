@@ -18,6 +18,7 @@
 #include "xb_online_logo.h"
 #include "xb_logo_variants.h"
 #include "xb_ui_atlas.h"
+#include "xb_ui_cjk.h"
 #include "xb_ui_fonts.h"
 
 // stb_image (public domain / MIT, third_party/stb/): the wallpapers' JPEG, PNG
@@ -68,29 +69,42 @@ static const char s_uiVs[] =
 // shows only the middle of it: > 0 that much of its width, < 0 of its height -
 // UiImageFill). Kept short: the Xenos compiler ran out of registers on long
 // display shaders.
+// Each quad is one kind (t.z the same at its four corners), so the branches below are taken whole by the GPU: a
+// shape pays for its distance only, text for one atlas read, a picture for its read and its corners - not, as when
+// every pixel worked out all of them, ~6 ms per full-screen quad (LAIKA Launch's).
 static const char s_uiPs[] =
     "sampler atlas : register(s0);\n"
     "sampler image : register(s1);\n"
+    "sampler cjk : register(s4);\n"
     "float4 main(float4 col : COLOR0, float4 t : TEXCOORD0, float4 p : TEXCOORD1) : COLOR\n"
     "{\n"
+    "  [branch] if (t.z > 0.5 && t.z < 1.5)\n"
+    "  {\n"
+    "    float f = p.z > 0.5 ? tex2D(cjk, t.xy).x : tex2D(atlas, t.xy).x;\n"
+    "    float text = saturate((f - 0.5) * p.x + p.y);\n"
+    "    return float4(col.rgb, col.a * text);\n"
+    "  }\n"
     "  float2 q = abs(t.xy) - p.xy + p.z;\n"
     "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - p.z;\n"
     "  d = t.w > 0.0 && t.z < 1.5 ? abs(d + t.w) - t.w : d;\n"
     "  float shape = saturate(0.5 - d / p.w);\n"
     "  shape = shape * shape * (3.0 - 2.0 * shape);\n"
-    "  float text = saturate((tex2D(atlas, t.xy).x - 0.5) * p.x + p.y);\n"
+    "  [branch] if (t.z < 0.5) return float4(col.rgb, col.a * shape);\n"
     "  float2 k = t.w > 0.0 ? float2(t.w, 1.0) : t.w < 0.0 ? float2(1.0, -t.w) : float2(1.0, 1.0);\n"
-    "  float4 img = t.z > 1.5 ? tex2D(image, t.xy * k / (2.0 * p.xy) + 0.5) : float4(1.0, 1.0, 1.0, 1.0);\n"
-    "  float lum = dot(img.rgb, float3(0.299, 0.587, 0.114));\n"
-    "  float2 nq = t.xy / max(p.xy, 1.0);\n"
+    "  float4 img = tex2D(image, t.xy * k / (2.0 * p.xy) + 0.5);\n"
     "  float3 c = img.rgb;\n"
-    "  if (t.z > 2.5 && t.z < 3.5) c = saturate(lerp(lum.xxx, c, 1.8));\n"
-    "  if (t.z > 3.5 && t.z < 4.5) c = saturate(lerp(lum.xxx, c, 1.25) * 1.12) * (frac((t.y + p.y) / 3.0) > 0.66 ? 0.55 : 1.0) * saturate(1.3 - 0.5 * dot(nq, nq));\n"
-    "  if (t.z > 4.5 && t.z < 5.5) c = lum.xxx;\n"
-    "  if (t.z > 5.5 && t.z < 6.5) c = saturate(float3(lum * 1.08 + 0.04, lum * 0.90 + 0.02, lum * 0.70));\n"
-    "  if (t.z > 6.5 && t.z < 7.5) c = lerp(lum.xxx, c, 0.7) * 0.9 + 0.05;\n"
-    "  if (t.z > 7.5) c = c * (frac((t.y + p.y) / 2.0) > 0.5 ? 0.6 : 1.0);\n"
-    "  return float4(col.rgb * c, col.a * img.a * (t.z > 0.5 && t.z < 1.5 ? text : shape));\n"
+    "  [branch] if (t.z > 2.5)\n"
+    "  {\n"
+    "    float lum = dot(img.rgb, float3(0.299, 0.587, 0.114));\n"
+    "    float2 nq = t.xy / max(p.xy, 1.0);\n"
+    "    if (t.z < 3.5) c = saturate(lerp(lum.xxx, c, 1.8));\n"
+    "    else if (t.z < 4.5) c = saturate(lerp(lum.xxx, c, 1.25) * 1.12) * (frac((t.y + p.y) / 3.0) > 0.66 ? 0.55 : 1.0) * saturate(1.3 - 0.5 * dot(nq, nq));\n"
+    "    else if (t.z < 5.5) c = lum.xxx;\n"
+    "    else if (t.z < 6.5) c = saturate(float3(lum * 1.08 + 0.04, lum * 0.90 + 0.02, lum * 0.70));\n"
+    "    else if (t.z < 7.5) c = lerp(lum.xxx, c, 0.7) * 0.9 + 0.05;\n"
+    "    else c = c * (frac((t.y + p.y) / 2.0) > 0.5 ? 0.6 : 1.0);\n"
+    "  }\n"
+    "  return float4(col.rgb * c, col.a * img.a * shape);\n"
     "}\n";
 
 static IDirect3DDevice9 *s_dev;
@@ -104,6 +118,12 @@ static const UiAtlasRect *s_logoTab = s_atlasLogo;
 static const unsigned char *s_rle = s_atlasRle;
 static unsigned s_rleSize = sizeof(s_atlasRle);
 static int s_atlasH = UI_ATLAS_H;
+// Chinese (xb_ui_cjk.h), on texture unit 4 whatever the font: s_cjkAtlas[s_cjkSet], the traditional one in zh-tw
+// (UiSetCjk), the simplified one otherwise. Made only when a Chinese character is first asked for (the language, a
+// game or folder name: ~7 MB, kept from then on); until it is there, '?'.
+static IDirect3DTexture9 *s_cjk;
+static int s_cjkSet = -1, s_cjkWant, s_cjkAsked;
+static const UiCjkAtlas *s_cjkTab;
 static IDirect3DVertexShader9 *s_vs;
 static IDirect3DPixelShader9 *s_ps;
 static IDirect3DVertexDeclaration9 *s_decl;
@@ -116,7 +136,8 @@ static char s_shotMsg[160];
 static DWORD s_shotUntil;
 
 #define UI_MAX_QUADS 256
-static UiVtx s_vtx[UI_MAX_QUADS * 6];
+static UiVtx s_vtx[UI_MAX_QUADS * 4];          // four corners a quad (top left, top right, bottom left, bottom right)
+static WORD s_idx[UI_MAX_QUADS * 6];           // its two triangles: 0 1 2, 1 3 2 (a third less to write and send than six corners; LAIKA Launch's)
 static int s_quads;
 
 static LPD3DXBUFFER compile(const char *src, const char *profile)
@@ -170,6 +191,94 @@ static int make_atlas(IDirect3DDevice9 *dev)
     return y == s_atlasH;
 }
 
+// The Chinese atlas UiSetCjk asked for, made in place of the other one: inflated straight into the texture.
+// The Chinese atlas unpacked on a thread of its own (7 MB: 1.1 s on the menu's thread - Social froze at a message with a
+// Chinese character, 12-24 DIAG): s_cjkJob 1 unpacking, 2 done (its bytes in s_cjkPx, or none); then made the texture here.
+static volatile LONG s_cjkJob;
+static unsigned char *volatile s_cjkPx;
+static int s_cjkPxSet;
+
+static DWORD WINAPI cjk_thread(LPVOID param)
+{
+    const int set = (int)(INT_PTR)param;
+    const UiCjkAtlas *a = &s_cjkAtlas[set];
+    const int bytes = UI_CJK_W * a->height;
+    unsigned char *px = (unsigned char *)malloc(bytes);
+    const int n = px ? stbi_zlib_decode_buffer((char *)px, bytes, (const char *)a->zlib, (int)a->zlibSize) : -1;
+    if (n != bytes)
+    {
+        H64_WARN("[ui] chinese atlas %d: unpacked %d of %d bytes", set, n, bytes);
+        free(px);
+        px = NULL;
+    }
+    s_cjkPxSet = set;
+    s_cjkPx = px;
+    InterlockedExchange(&s_cjkJob, 2);
+    return 0;
+}
+
+static void cjk_apply(IDirect3DDevice9 *dev)
+{
+    const int want = s_cjkWant < UI_CJK_SETS ? s_cjkWant : 0;
+    const UiCjkAtlas *a = &s_cjkAtlas[want];
+    const int bytes = UI_CJK_W * a->height;
+    D3DLOCKED_RECT lr;
+    unsigned char *px;
+    if (s_cjkJob == 1) return;   // (unpacking: '?' meanwhile)
+    if (s_cjkJob == 0)
+    {
+        // asked of its thread (hardware thread 4, below normal: away from the menu's)
+        HANDLE th = CreateThread(NULL, 0, cjk_thread, (LPVOID)(INT_PTR)want, CREATE_SUSPENDED, NULL);
+        if (!th) { s_cjkSet = s_cjkWant; return; }
+        InterlockedExchange(&s_cjkJob, 1);
+        XSetThreadProcessor(th, 4);
+        SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
+        ResumeThread(th);
+        CloseHandle(th);
+        return;
+    }
+    // unpacked: its texture made now (a copy of its rows)
+    px = s_cjkPx;
+    s_cjkPx = NULL;
+    InterlockedExchange(&s_cjkJob, 0);
+    if (s_cjkPxSet != want) { free(px); return; }   // (the other one asked meanwhile: unpacked next)
+    s_cjkSet = s_cjkWant;
+    if (s_cjk)
+    {
+        dev->SetTexture(4, NULL);
+        dev->BlockUntilIdle();
+        s_cjk->Release();
+        s_cjk = NULL;
+    }
+    s_cjkTab = NULL;
+    if (!px) return;
+    if (FAILED(dev->CreateTexture(UI_CJK_W, a->height, 1, 0, D3DFMT_LIN_L8, D3DPOOL_DEFAULT, &s_cjk, NULL)) || !s_cjk)
+    {
+        H64_WARN("[ui] chinese atlas %d: no texture", s_cjkSet);
+        s_cjk = NULL;
+        free(px);
+        return;
+    }
+    if (SUCCEEDED(s_cjk->LockRect(0, &lr, NULL, 0)))
+    {
+        int y;
+        // (a linear texture's rows as wide as the atlas: 2048 bytes is already the row alignment)
+        if (lr.Pitch == UI_CJK_W) memcpy(lr.pBits, px, bytes);
+        else for (y = 0; y < a->height; y++) memcpy((unsigned char *)lr.pBits + (size_t)y * lr.Pitch, px + (size_t)y * UI_CJK_W, UI_CJK_W);
+        s_cjk->UnlockRect(0);
+        s_cjkTab = a;
+        H64_INFO("[ui] chinese atlas %d: %d glyphs, %dx%d", s_cjkSet, a->count, UI_CJK_W, a->height);
+    }
+    else
+    {
+        s_cjk->Release();
+        s_cjk = NULL;
+    }
+    free(px);
+}
+
+void UiSetCjk(int traditional) { s_cjkWant = traditional && UI_CJK_SETS > 1 ? 1 : 0; }
+
 static int init_resources(IDirect3DDevice9 *dev)
 {
     LPD3DXBUFFER vs = compile(s_uiVs, "vs_3_0"), ps = compile(s_uiPs, "ps_3_0");
@@ -202,7 +311,16 @@ float UiTime(void)
 static void flush(void)
 {
     if (!s_quads || !s_dev) return;
-    s_dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, s_quads * 2, s_vtx, sizeof(UiVtx));
+    if (!s_idx[1])
+    {
+        int i;
+        for (i = 0; i < UI_MAX_QUADS; i++)
+        {
+            s_idx[i * 6 + 0] = (WORD)(i * 4 + 0); s_idx[i * 6 + 1] = (WORD)(i * 4 + 1); s_idx[i * 6 + 2] = (WORD)(i * 4 + 2);
+            s_idx[i * 6 + 3] = (WORD)(i * 4 + 1); s_idx[i * 6 + 4] = (WORD)(i * 4 + 3); s_idx[i * 6 + 5] = (WORD)(i * 4 + 2);
+        }
+    }
+    s_dev->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, s_quads * 4, s_quads * 2, s_idx, D3DFMT_INDEX16, s_vtx, sizeof(UiVtx));
     s_quads = 0;
 }
 
@@ -278,6 +396,7 @@ void UiBegin(IDirect3DDevice9 *dev)
     s_quads = 0;
     if (!s_dev) return;
     if (s_fontWant != s_fontSet) font_apply(dev);
+    if (s_cjkAsked && s_cjkWant != s_cjkSet) cjk_apply(dev);
     if (!s_deadTex.empty()) dead_textures_collect(dev, 0);   // released pictures the GPU is done with
     UiTime();
     vp.X = 0; vp.Y = 0; vp.Width = UI_WIDTH; vp.Height = UI_HEIGHT; vp.MinZ = 0.0f; vp.MaxZ = 1.0f;
@@ -297,6 +416,12 @@ void UiBegin(IDirect3DDevice9 *dev)
             dev->SetSamplerState(u, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
             dev->SetSamplerState(u, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
         }
+        dev->SetTexture(4, s_cjk ? s_cjk : s_atlas);
+        dev->SetSamplerState(4, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        dev->SetSamplerState(4, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+        dev->SetSamplerState(4, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(4, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(4, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
     }
     dev->SetRenderState(D3DRS_ZENABLE, FALSE);
     dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
@@ -334,9 +459,11 @@ void UiPresent(IDirect3DDevice9 *dev)
 {
     static DWORD last;
     DWORD was = D3DPRESENT_INTERVAL_IMMEDIATE, now = GetTickCount(), spent = now - last;
-    // A frame made quicker than ~14 ms waits the rest here; the refresh does the rest of the pacing
+    // A frame made quicker than ~9 ms waits the rest here; the refresh does the rest of the pacing
     // (the old Sleep(16) after each present, added to the wait for the refresh, would halve the rate).
-    if (spent < 14) Sleep(14 - spent);
+    // 14 ms left too little room: a Sleep running a little long, plus the GPU's work, missed the
+    // refresh - a frame shown twice (LAIKA Launch's fix).
+    if (spent < 9) Sleep(9 - spent);
     if (dev)
     {
         dev->GetRenderState(D3DRS_PRESENTINTERVAL, &was);
@@ -349,6 +476,8 @@ void UiPresent(IDirect3DDevice9 *dev)
 
 static void (*s_endHook)(void);
 void UiSetEndHook(void (*hook)(void)) { s_endHook = hook; }
+static int s_fly;   // the intro's logo flying (UiBrandFlyFrom, below)
+static void fly_draw(void);
 
 // The screen coming out of black (UiFade): from when, for how long.
 static float s_fadeAt = -100.0f, s_fadeFor = 0.0f, s_fadeFrom = 1.0f;
@@ -386,6 +515,7 @@ void UiEnd(void)
             UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(255 * s_fadeFrom * (1.0f - e)), 0, 0, 0));
         }
     }
+    if (s_fly) fly_draw();   // the intro's logo flying to this screen's (over all of it)
     if (s_shotMsg[0])
     {
         s32 left = (s32)(s_shotUntil - GetTickCount());
@@ -409,6 +539,17 @@ void UiEnd(void)
 static float s_scaleX, s_scaleY, s_scaleK = 1.0f;
 static float s_shiftX, s_shiftY, s_fade = 1.0f;
 static float s_outerK = 1.0f, s_outerX, s_outerY, s_outerFade = 1.0f;
+static float s_zoomK = 1.0f;
+static int s_zoomOn = 1, s_zoomSkip;
+
+void UiSetZoom(float k) { s_zoomK = k > 0.5f && k < 1.5f ? k : 1.0f; }
+float UiGetZoom(void) { return s_zoomK; }
+int UiZoomPush(int on)
+{
+    const int was = s_zoomOn;
+    s_zoomOn = on != 0;
+    return was;
+}
 
 void UiSetOuter(float k, float dx, float dy, float fade)
 {
@@ -416,6 +557,22 @@ void UiSetOuter(float k, float dx, float dy, float fade)
     s_outerX = dx;
     s_outerY = dy;
     s_outerFade = fade < 0.0f ? 0.0f : fade > 1.0f ? 1.0f : fade;
+}
+
+IDirect3DTexture9 *UiGrabScreen(IDirect3DDevice9 *dev, int *w, int *h)
+{
+    IDirect3DSurface9 *rt = NULL;
+    IDirect3DTexture9 *tex = NULL;
+    D3DSURFACE_DESC d;
+    *w = *h = 0;
+    if (!dev || FAILED(dev->GetRenderTarget(0, &rt)) || !rt) return NULL;
+    rt->GetDesc(&d);
+    rt->Release();
+    if (FAILED(dev->CreateTexture(d.Width, d.Height, 1, 0, D3DFMT_X8R8G8B8, 0, &tex, NULL)) || !tex) return NULL;
+    if (FAILED(dev->Resolve(D3DRESOLVE_RENDERTARGET0, NULL, tex, NULL, 0, 0, NULL, 1.0f, 0, NULL))) { tex->Release(); return NULL; }
+    *w = (int)d.Width;
+    *h = (int)d.Height;
+    return tex;
 }
 
 // What is drawn next only inside x, y, w, h (UI pixels: the viewport is the UI's 1280 x 720); w or h 0: everywhere again.
@@ -428,6 +585,13 @@ void UiClip(float x, float y, float w, float h)
     {
         s_dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
         return;
+    }
+    if (s_zoomOn && s_zoomK != 1.0f)
+    {
+        x = UI_WIDTH * 0.5f + (x - UI_WIDTH * 0.5f) * s_zoomK;
+        y = UI_HEIGHT * 0.5f + (y - UI_HEIGHT * 0.5f) * s_zoomK;
+        w *= s_zoomK;
+        h *= s_zoomK;
     }
     r.left = (LONG)x;
     r.top = (LONG)y;
@@ -467,6 +631,11 @@ static void vtx(UiVtx *v, float x, float y, D3DCOLOR c, float t0, float t1, floa
         y = UI_HEIGHT * 0.5f + (y - UI_HEIGHT * 0.5f) * s_outerK + s_outerY;
     }
     if (s_outerFade < 1.0f) c = (c & 0x00FFFFFFu) | ((D3DCOLOR)((c >> 24) * s_outerFade) << 24);
+    if (s_zoomOn && !s_zoomSkip && s_zoomK != 1.0f)
+    {
+        x = UI_WIDTH * 0.5f + (x - UI_WIDTH * 0.5f) * s_zoomK;
+        y = UI_HEIGHT * 0.5f + (y - UI_HEIGHT * 0.5f) * s_zoomK;
+    }
     v->x = x * (2.0f / UI_WIDTH) - 1.0f;
     v->y = 1.0f - y * (2.0f / UI_HEIGHT);
     v->color = c;
@@ -481,13 +650,14 @@ static void quad(float x0, float y0, float x1, float y1, float u0, float v0, flo
     UiVtx *v;
     if (!s_dev) return;
     if (s_quads == UI_MAX_QUADS) flush();
-    v = &s_vtx[s_quads * 6];
+    v = &s_vtx[s_quads * 4];
+    // Over the whole screen (a background, a veil, a fade): never zoomed, so no edge shows.
+    s_zoomSkip = x0 <= 0.0f && y0 <= 0.0f && x1 >= UI_WIDTH && y1 >= UI_HEIGHT;
     vtx(&v[0], x0, y0, ct, u0, v0, mode, ring, p);
     vtx(&v[1], x1, y0, ct, u1, v0, mode, ring, p);
     vtx(&v[2], x0, y1, cb, u0, v1, mode, ring, p);
-    v[3] = v[1];
-    vtx(&v[4], x1, y1, cb, u1, v1, mode, ring, p);
-    v[5] = v[2];
+    vtx(&v[3], x1, y1, cb, u1, v1, mode, ring, p);
+    s_zoomSkip = 0;
     s_quads++;
 }
 
@@ -624,13 +794,11 @@ void UiLine(float x0, float y0, float x1, float y1, float thick, D3DCOLOR color)
     cx = (x0 + x1) * 0.5f; cy = (y0 + y1) * 0.5f;
     ux = dx * hl; uy = dy * hl;                    // along, to the padded end
     nx = -dy * (ht + 1.0f); ny = dx * (ht + 1.0f); // across, to the padded side
-    v = &s_vtx[s_quads * 6];
+    v = &s_vtx[s_quads * 4];
     vtx(&v[0], cx - ux - nx, cy - uy - ny, color, -hl, -(ht + 1.0f), 0.0f, 0.0f, p);
     vtx(&v[1], cx + ux - nx, cy + uy - ny, color, hl, -(ht + 1.0f), 0.0f, 0.0f, p);
     vtx(&v[2], cx - ux + nx, cy - uy + ny, color, -hl, ht + 1.0f, 0.0f, 0.0f, p);
-    v[3] = v[1];
-    vtx(&v[4], cx + ux + nx, cy + uy + ny, color, hl, ht + 1.0f, 0.0f, 0.0f, p);
-    v[5] = v[2];
+    vtx(&v[3], cx + ux + nx, cy + uy + ny, color, hl, ht + 1.0f, 0.0f, 0.0f, p);
     s_quads++;
 }
 
@@ -663,15 +831,99 @@ void UiPolyline(const float *xy, int n, float thick, float soft, D3DCOLOR color)
             nrm[k][1] = tx / l;
         }
         if (s_quads == UI_MAX_QUADS) flush();
-        v = &s_vtx[s_quads * 6];
+        v = &s_vtx[s_quads * 4];
         vtx(&v[0], xy[2 * i] - nrm[0][0] * e, xy[2 * i + 1] - nrm[0][1] * e, color, 0.0f, -e, 0.0f, 0.0f, p);
         vtx(&v[1], xy[2 * i + 2] - nrm[1][0] * e, xy[2 * i + 3] - nrm[1][1] * e, color, 0.0f, -e, 0.0f, 0.0f, p);
         vtx(&v[2], xy[2 * i] + nrm[0][0] * e, xy[2 * i + 1] + nrm[0][1] * e, color, 0.0f, e, 0.0f, 0.0f, p);
-        v[3] = v[1];
-        vtx(&v[4], xy[2 * i + 2] + nrm[1][0] * e, xy[2 * i + 3] + nrm[1][1] * e, color, 0.0f, e, 0.0f, 0.0f, p);
-        v[5] = v[2];
+        vtx(&v[3], xy[2 * i + 2] + nrm[1][0] * e, xy[2 * i + 3] + nrm[1][1] * e, color, 0.0f, e, 0.0f, 0.0f, p);
         s_quads++;
     }
+}
+
+// A box with its colours across, left to right (LAUNCH's; its grey backgrounds' streaks): as shape() with no radius,
+// the padding's ends taking the gradient on.
+void UiRectH(float x, float y, float w, float h, D3DCOLOR left, D3DCOLOR right)
+{
+    float p[4], pad = 1.5f, hw = w * 0.5f, hh = h * 0.5f, k = w > 0 ? pad / w : 0.0f;
+    D3DCOLOR cl = lerp_color(left, right, -k), cr = lerp_color(left, right, 1.0f + k);
+    UiVtx *v;
+    if (!s_dev || w <= 0 || h <= 0) return;
+    p[0] = hw; p[1] = hh; p[2] = 0.0f; p[3] = 1.0f;
+    if (s_quads == UI_MAX_QUADS) flush();
+    v = &s_vtx[s_quads * 4];
+    vtx(&v[0], x - pad, y - pad, cl, -hw - pad, -hh - pad, 0.0f, 0.0f, p);
+    vtx(&v[1], x + w + pad, y - pad, cr, hw + pad, -hh - pad, 0.0f, 0.0f, p);
+    vtx(&v[2], x - pad, y + h + pad, cl, -hw - pad, hh + pad, 0.0f, 0.0f, p);
+    vtx(&v[3], x + w + pad, y + h + pad, cr, hw + pad, hh + pad, 0.0f, 0.0f, p);
+    s_quads++;
+}
+
+// A solid triangle in the batch (the background effects' filled shapes): the shapes' own drawing, its box far bigger
+// than it - no picture, so nothing sent apart (12-24: each shape's flush and texture change made Deep field 480 draws).
+void UiSolidTri(const float *xy, D3DCOLOR c)
+{
+    static const float p[4] = { 1.0e5f, 1.0e5f, 0.0f, 1.0f };
+    UiVtx *v;
+    if (!s_dev) return;
+    if (s_quads == UI_MAX_QUADS) flush();
+    v = &s_vtx[s_quads * 4];
+    vtx(&v[0], xy[0], xy[1], c, 0, 0, 0, 0, p);
+    vtx(&v[1], xy[2], xy[3], c, 0, 0, 0, 0, p);
+    vtx(&v[2], xy[4], xy[5], c, 0, 0, 0, 0, p);
+    v[3] = v[2];
+    s_quads++;
+}
+
+// Many small squares as UiRect draws them (the background effects' stars, 12-24): the screen's moves (scale, shift,
+// the outer move, the zoom) and fades worked out once by UiDotsBegin - all of them a scale and an offset -, each
+// UiDotAdd writing its four corners straight (vtx's tests four times a star were most of a galaxy's time).
+static float s_dotK = 1.0f, s_dotBX, s_dotBY, s_dotFade = 1.0f;
+void UiDotsBegin(void)
+{
+    float k = s_scaleK, bx = s_scaleX * (1.0f - s_scaleK), by = s_scaleY * (1.0f - s_scaleK);
+    bx += s_shiftX;
+    by += s_shiftY;
+    if (s_outerK != 1.0f || s_outerX != 0.0f || s_outerY != 0.0f)
+    {
+        k *= s_outerK;
+        bx = UI_WIDTH * 0.5f + (bx - UI_WIDTH * 0.5f) * s_outerK + s_outerX;
+        by = UI_HEIGHT * 0.5f + (by - UI_HEIGHT * 0.5f) * s_outerK + s_outerY;
+    }
+    if (s_zoomOn && s_zoomK != 1.0f)
+    {
+        k *= s_zoomK;
+        bx = UI_WIDTH * 0.5f + (bx - UI_WIDTH * 0.5f) * s_zoomK;
+        by = UI_HEIGHT * 0.5f + (by - UI_HEIGHT * 0.5f) * s_zoomK;
+    }
+    // straight to the screen's -1..1
+    s_dotK = k;
+    s_dotBX = bx * (2.0f / UI_WIDTH) - 1.0f;
+    s_dotBY = 1.0f - by * (2.0f / UI_HEIGHT);
+    s_dotFade = s_fade * s_outerFade;
+}
+
+void UiDotAdd(float x, float y, float s, D3DCOLOR c)
+{
+    // UiRect's quad: padded 2 px all round for its soft edge, its box s x s
+    const float hw = s * 0.5f, e = hw + 2.0f, kx = s_dotK * (2.0f / UI_WIDTH), ky = s_dotK * (2.0f / UI_HEIGHT);
+    const float x0 = (x - 2.0f) * kx + s_dotBX, x1 = (x + s + 2.0f) * kx + s_dotBX, y0 = s_dotBY - (y - 2.0f) * ky, y1 = s_dotBY - (y + s + 2.0f) * ky;
+    UiVtx *v;
+    int i;
+    if (!s_dev || s <= 0) return;
+    if (s_dotFade < 1.0f) c = (c & 0x00FFFFFFu) | ((D3DCOLOR)((c >> 24) * s_dotFade) << 24);
+    if (s_quads == UI_MAX_QUADS) flush();
+    v = &s_vtx[s_quads * 4];
+    v[0].x = x0; v[0].y = y0; v[0].t[0] = -e; v[0].t[1] = -e;
+    v[1].x = x1; v[1].y = y0; v[1].t[0] = e; v[1].t[1] = -e;
+    v[2].x = x0; v[2].y = y1; v[2].t[0] = -e; v[2].t[1] = e;
+    v[3].x = x1; v[3].y = y1; v[3].t[0] = e; v[3].t[1] = e;
+    for (i = 0; i < 4; i++)
+    {
+        v[i].color = c;
+        v[i].t[2] = 0.0f; v[i].t[3] = 0.0f;
+        v[i].p[0] = hw; v[i].p[1] = hw; v[i].p[2] = 0.0f; v[i].p[3] = 1.0f;
+    }
+    s_quads++;
 }
 
 // A strip between x0 and x1 whose top and bottom follow the two given heights
@@ -681,13 +933,11 @@ static void strip_quad(float x0, float top0, float bot0, float x1, float top1, f
     static const float p[4] = { 1.0e5f, 1.0e5f, 0.0f, 1.0f };   // a box far bigger than the strip: solid
     UiVtx *v;
     if (s_quads == UI_MAX_QUADS) flush();
-    v = &s_vtx[s_quads * 6];
+    v = &s_vtx[s_quads * 4];
     vtx(&v[0], x0, top0, ct, 0, 0, 0, 0, p);
     vtx(&v[1], x1, top1, ct, 0, 0, 0, 0, p);
     vtx(&v[2], x0, bot0, cb, 0, 0, 0, 0, p);
-    v[3] = v[1];
-    vtx(&v[4], x1, bot1, cb, 0, 0, 0, 0, p);
-    v[5] = v[2];
+    vtx(&v[3], x1, bot1, cb, 0, 0, 0, 0, p);
     s_quads++;
 }
 
@@ -703,13 +953,11 @@ void UiStrip(float x0, float top0, float bot0, float x1, float top1, float bot1,
     if (hh < 1.0f) { strip_quad(x0, top0, bot0, x1, top1, bot1, ct, cb); return; }
     if (s_quads == UI_MAX_QUADS) flush();
     p[0] = 1.0e5f; p[1] = hh; p[2] = 0.0f; p[3] = 1.0f;   // no side edges; top and bottom at +-hh
-    v = &s_vtx[s_quads * 6];
+    v = &s_vtx[s_quads * 4];
     vtx(&v[0], x0, top0 - 1.0f, ct, 0.0f, -(hh + 1.0f), 0.0f, 0.0f, p);
     vtx(&v[1], x1, top1 - 1.0f, ct, 0.0f, -(hh + 1.0f), 0.0f, 0.0f, p);
     vtx(&v[2], x0, bot0 + 1.0f, cb, 0.0f, hh + 1.0f, 0.0f, 0.0f, p);
-    v[3] = v[1];
-    vtx(&v[4], x1, bot1 + 1.0f, cb, 0.0f, hh + 1.0f, 0.0f, 0.0f, p);
-    v[5] = v[2];
+    vtx(&v[3], x1, bot1 + 1.0f, cb, 0.0f, hh + 1.0f, 0.0f, 0.0f, p);
     s_quads++;
 }
 
@@ -1227,9 +1475,7 @@ void UiImageQuad(IDirect3DTexture9 *tex, const float *xy, float u0, float v0, fl
     vtx(&v[0], xy[0], xy[1], color, u0 - 0.5f, v0 - 0.5f, 2.0f, 0.0f, p);
     vtx(&v[1], xy[2], xy[3], color, u1 - 0.5f, v0 - 0.5f, 2.0f, 0.0f, p);
     vtx(&v[2], xy[4], xy[5], color, u0 - 0.5f, v1 - 0.5f, 2.0f, 0.0f, p);
-    v[3] = v[1];
-    vtx(&v[4], xy[6], xy[7], color, u1 - 0.5f, v1 - 0.5f, 2.0f, 0.0f, p);
-    v[5] = v[2];
+    vtx(&v[3], xy[6], xy[7], color, u1 - 0.5f, v1 - 0.5f, 2.0f, 0.0f, p);
     s_quads = 1;
     flush();
     s_dev->SetTexture(1, s_atlas);
@@ -1250,13 +1496,11 @@ void UiQuadsAdd(const float *xy, float u0, float v0, float u1, float v1, D3DCOLO
     UiVtx *v;
     if (!s_dev) return;
     if (s_quads == UI_MAX_QUADS) flush();
-    v = &s_vtx[s_quads * 6];
+    v = &s_vtx[s_quads * 4];
     vtx(&v[0], xy[0], xy[1], color, u0 - 0.5f, v0 - 0.5f, 2.0f, 0.0f, p);
     vtx(&v[1], xy[2], xy[3], color, u1 - 0.5f, v0 - 0.5f, 2.0f, 0.0f, p);
     vtx(&v[2], xy[4], xy[5], color, u0 - 0.5f, v1 - 0.5f, 2.0f, 0.0f, p);
-    v[3] = v[1];
-    vtx(&v[4], xy[6], xy[7], color, u1 - 0.5f, v1 - 0.5f, 2.0f, 0.0f, p);
-    v[5] = v[2];
+    vtx(&v[3], xy[6], xy[7], color, u1 - 0.5f, v1 - 0.5f, 2.0f, 0.0f, p);
     s_quads++;
 }
 
@@ -1269,13 +1513,11 @@ void UiTrisAdd(const float *xy, const float *uv, D3DCOLOR color)
     UiVtx *v;
     if (!s_dev) return;
     if (s_quads == UI_MAX_QUADS) flush();
-    v = &s_vtx[s_quads * 6];
+    v = &s_vtx[s_quads * 4];
     vtx(&v[0], xy[0], xy[1], color, uv[0] - 0.5f, uv[1] - 0.5f, 2.0f, 0.0f, p);
     vtx(&v[1], xy[2], xy[3], color, uv[2] - 0.5f, uv[3] - 0.5f, 2.0f, 0.0f, p);
     vtx(&v[2], xy[4], xy[5], color, uv[4] - 0.5f, uv[5] - 0.5f, 2.0f, 0.0f, p);
     v[3] = v[2];
-    v[4] = v[2];
-    v[5] = v[2];
     s_quads++;
 }
 
@@ -1458,9 +1700,8 @@ D3DCOLOR UiPanelEdgeColor(void) { return s_panelEdge; }
 static int (*s_backdropLayer)(void);
 void UiSetBackdropLayer(int (*fn)(void)) { s_backdropLayer = fn; }
 
-void UiBackdrop(void)
+static void backdrop_draw(void)
 {
-    skin_sync();
     if (s_backdropLayer && s_backdropLayer())
     {
         if (s_wallDim) UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(s_wallDim * 255 / 100, 0, 0, 0));
@@ -1478,6 +1719,15 @@ void UiBackdrop(void)
         return;
     }
     backdrop_plain();
+}
+
+void UiBackdrop(void)
+{
+    // the whole screen whatever the interface's zoom (Interface > Zoom)
+    const int was = UiZoomPush(0);
+    skin_sync();
+    backdrop_draw();
+    UiZoomPush(was);
 }
 
 void UiDim(void) { UiRect(0, 0, UI_WIDTH, UI_HEIGHT, UI_COL_DIM); }
@@ -1652,11 +1902,30 @@ static int utf8_len(const char *s)
     return (int)(p - s);
 }
 
+// Chinese characters, their punctuation and the kana (not Arabic's presentation forms, U+FB50 on).
+static int is_cjk(u32 c) { return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF); }
+
 static const UiAtlasGlyph *glyph(int font, u32 c)
 {
     int lo = 95, hi = UI_ATLAS_COUNT - 1;
     const UiAtlasGlyph *g = s_glyphTab[font ? 1 : 0];
     if (c >= 32 && c < 127) return &g[c - 32];   // ASCII: the first 95, in order
+    if (is_cjk(c))
+    {
+        // Chinese: its own atlas (one weight for both; draw_glyph tells them apart by the pointer).
+        s_cjkAsked = 1;   // (made at the next UiBegin: '?' for this frame)
+        if (s_cjkTab)
+        {
+            int a = 0, b = s_cjkTab->count - 1;
+            while (a <= b)
+            {
+                int mid = (a + b) >> 1;
+                if (s_cjkTab->code[mid] == c) return &s_cjkTab->glyph[mid];
+                if (s_cjkTab->code[mid] < c) a = mid + 1;
+                else b = mid - 1;
+            }
+        }
+    }
     while (lo <= hi)
     {
         int mid = (lo + hi) >> 1;
@@ -1762,9 +2031,20 @@ static void ui_bidi(u32 *c, int n)
     }
 }
 
-static void draw_glyph(const UiAtlasGlyph *g, float *x, float baseline, float k, const float *p, D3DCOLOR color)
+static int is_cjk_glyph(const UiAtlasGlyph *g) { return s_cjkTab && g >= s_cjkTab->glyph && g < s_cjkTab->glyph + s_cjkTab->count; }
+
+// `pc`: p for the Chinese atlas (its unit, bold drawn wider).
+static void draw_glyph(const UiAtlasGlyph *g, float *x, float baseline, float k, const float *p, const float *pc, D3DCOLOR color)
 {
-    if (g->w)
+    if (g->w && is_cjk_glyph(g))
+    {
+        // Rectangle in the Chinese atlas's pixels (UI_CJK_BASE per em), the rest in UI_ATLAS_BASE units.
+        const float kc = k * UI_ATLAS_BASE / UI_CJK_BASE, h = (float)s_cjkTab->height;
+        float gx = *x + g->left * k, gy = baseline + g->top * k;
+        quad(gx, gy, gx + g->w * kc, gy + g->h * kc, (float)g->x / UI_CJK_W, (float)g->y / h,
+             (float)(g->x + g->w) / UI_CJK_W, (float)(g->y + g->h) / h, 1.0f, 0.0f, pc, color, color);
+    }
+    else if (g->w)
     {
         float gx = *x + g->left * k, gy = baseline + g->top * k;
         quad(gx, gy, gx + g->w * k, gy + g->h * k, (float)g->x / UI_ATLAS_W, (float)g->y / s_atlasH,
@@ -1776,7 +2056,7 @@ static void draw_glyph(const UiAtlasGlyph *g, float *x, float baseline, float k,
 // One line; `range` scales the edge sharpness (1: crisp), `bias` the edge offset.
 static void draw_line(int font, float size, float x, float baseline, D3DCOLOR color, const char *s, int n, float range, float bias)
 {
-    float k = size / UI_ATLAS_BASE, p[4];
+    float k = size / UI_ATLAS_BASE, p[4], pc[4];
     const char *end = s + n;
     u32 cps[UI_BIDI_MAX];
     int count = 0, rtl = 0, i;
@@ -1785,6 +2065,11 @@ static void draw_line(int font, float size, float x, float baseline, D3DCOLOR co
     p[1] = bias + (size < 24.0f ? (24.0f - size) * 0.03f : 0.0f);
     p[2] = 0.0f;
     p[3] = 1.0f;
+    // Chinese has one weight: the bold one's edge pushed out (p.y adds screen pixels to the field's distance).
+    pc[0] = p[0];
+    pc[1] = p[1] + (font && range >= 1.0f ? size * 0.025f : 0.0f);
+    pc[2] = 1.0f;
+    pc[3] = 1.0f;
     while (s < end)
     {
         u32 c = utf8_next(&s, end);
@@ -1794,12 +2079,12 @@ static void draw_line(int font, float size, float x, float baseline, D3DCOLOR co
         {
             // A very long line: shown in pieces of UI_BIDI_MAX characters.
             if (rtl) ui_bidi(cps, count);
-            for (i = 0; i < count; i++) draw_glyph(glyph(font, cps[i]), &x, baseline, k, p, color);
+            for (i = 0; i < count; i++) draw_glyph(glyph(font, cps[i]), &x, baseline, k, p, pc, color);
             count = rtl = 0;
         }
     }
     if (rtl) ui_bidi(cps, count);
-    for (i = 0; i < count; i++) draw_glyph(glyph(font, cps[i]), &x, baseline, k, p, color);
+    for (i = 0; i < count; i++) draw_glyph(glyph(font, cps[i]), &x, baseline, k, p, pc, color);
 }
 
 static float text_impl(int font, float size, float x, float cy, D3DCOLOR color, const char *text, int align, float range, float bias)
@@ -1872,6 +2157,42 @@ void UiTextFit(int font, float size, float maxW, const char *text, char *out, in
     memcpy(out + cut, UI_CH_ELLIPSIS, ellBytes + 1);
 }
 
+// Chinese signs that never end a line (opening) or start one (closing).
+static int cjk_opens(u32 c) { return c == 0xFF08 || c == 0x300C || c == 0x300E || c == 0x300A || c == 0x3010; }
+static int cjk_closes(u32 c)
+{
+    return c == 0x3001 || c == 0x3002 || c == 0xFF0C || c == 0xFF1A || c == 0xFF1B || c == 0xFF01 || c == 0xFF1F ||
+           c == 0xFF09 || c == 0x300D || c == 0x300F || c == 0x300B || c == 0x3011 || c == 0x2026;
+}
+
+// The end of the word at q: the next space or line break; Chinese has none, so each of its characters is a word of
+// its own (with the opening signs before it and the closing ones after it). (LAIKA Launch's.)
+static const char *wrap_word_end(const char *q)
+{
+    int take = 1;   // a Chinese character belongs to this word: at its start, or after an opening sign
+    while (*q && *q != ' ' && *q != '\n')
+    {
+        const char *r = q;
+        u32 c = utf8_next(&r, q + utf8_len(q));
+        if (cjk_opens(c)) { q = r; take = 1; continue; }
+        if (is_cjk(c) && !cjk_closes(c))
+        {
+            if (!take) break;
+            q = r;
+            while (*q)
+            {
+                r = q;
+                if (!cjk_closes(utf8_next(&r, q + utf8_len(q)))) break;
+                q = r;
+            }
+            break;
+        }
+        q = r;
+        take = 0;
+    }
+    return q;
+}
+
 int UiTextWrap(int font, float size, float maxW, int maxLines, const char *text, char *out, int outSize)
 {
     int lines = 0, used = 0;
@@ -1886,12 +2207,11 @@ int UiTextWrap(int font, float size, float maxW, int maxLines, const char *text,
         end = p;
         for (;;)
         {
-            const char *q = end;
-            while (*q && *q != ' ' && *q != '\n') q++;
+            const char *q = wrap_word_end(end);
             if (line_width(font, size, p, (int)(q - p)) > maxW) break;
             lastFit = q;
             if (!*q || *q == '\n') break;
-            end = q + 1;
+            end = *q == ' ' ? q + 1 : q;
         }
         if (!lastFit)
         {
@@ -2115,13 +2435,95 @@ IDirect3DTexture9 *UiLaikaName(int *w, int *h)
     return s_name;
 }
 
+// ---- The intro's end: its logo flying to the next screen's (as LAIKA Launch's Laika to its header) ----
+// wiz_splash leaves the mark and the name where it showed them (UiBrandFlyFrom); the next screen's UiBrand says where
+// they go (and shows itself only as they land); UiEnd draws the intro's dark fading away and the two flying there,
+// over the screen's first FLY_S seconds. With no UiBrand on that screen they fade where they are.
+#define FLY_S 0.55f
+struct FlyLogo { float mx, my, ms, nx, ny, nw; };   // the mark's middle and square; the name's middle and width
+static FlyLogo s_flyFrom, s_flyTo;
+static int s_flyHasTo;   // (s_fly 1: set, its time from the next frame; 2: flying)
+static float s_flyAt, s_flyName;   // s_flyName: the name's opacity at the start (half open when skipped)
+
+void UiBrandFlyFrom(float markCx, float markCy, float markSide, float nameCx, float nameCy, float nameW, float nameA)
+{
+    s_flyFrom.mx = markCx; s_flyFrom.my = markCy; s_flyFrom.ms = markSide;
+    s_flyFrom.nx = nameCx; s_flyFrom.ny = nameCy; s_flyFrom.nw = nameW;
+    s_flyName = nameA < 0 ? 0.0f : nameA > 1 ? 1.0f : nameA;
+    s_flyHasTo = 0;
+    s_flyAt = UiTime();
+    s_fly = 1;
+}
+
+void UiBrandFlyStop(void) { s_fly = 0; }
+
+static float fly_ease(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
+
+static void fly_draw(void)
+{
+    const float now = UiTime();
+    float q, e, veil, pa;
+    const FlyLogo *to = s_flyHasTo ? &s_flyTo : &s_flyFrom;
+    if (s_fly == 1)
+    {
+        // it waits, as the intro left it, for a screen with the logo (one that loads first shows under it); none in
+        // 2 s: it fades where it is
+        if (s_flyHasTo || now - s_flyAt > 2.0f) { s_fly = 2; s_flyAt = now; }
+    }
+    q = s_fly == 2 ? (now - s_flyAt) / FLY_S : 0.0f;
+    if (q >= 1) { s_fly = 0; return; }
+    e = fly_ease(q);
+    veil = 1 - fly_ease(q * 1.15f);
+    pa = s_flyHasTo ? 1 - fly_ease((q - 0.75f) / 0.25f) : 1 - e;   // (giving way to the screen's own logo as they land)
+    UiSetShift(0, 0, 1);
+    UiSetScale(0, 0, 1.0f);
+    if (veil > 0) UiRect(-200, -200, UI_WIDTH + 400, UI_HEIGHT + 400, D3DCOLOR_ARGB((int)(255 * veil), 2, 2, 8));
+    if (pa <= 0) return;
+    {
+        IDirect3DTexture9 *mark = UiLaikaEmblem(), *name;
+        const float ms = s_flyFrom.ms + (to->ms - s_flyFrom.ms) * e;
+        const float mx = s_flyFrom.mx + (to->mx - s_flyFrom.mx) * e, my = s_flyFrom.my + (to->my - s_flyFrom.my) * e;
+        int nw = 0, nh = 0;
+        if (mark) UiImage(mark, mx - ms * 0.5f, my - ms * 0.5f, ms, ms, 0.0f, D3DCOLOR_ARGB((int)(255 * pa), 255, 255, 255));
+        name = s_flyName > 0 ? UiLaikaName(&nw, &nh) : NULL;
+        if (name && nw)
+        {
+            const float w = s_flyFrom.nw + (to->nw - s_flyFrom.nw) * e, h = w * nh / nw;
+            const float x = s_flyFrom.nx + (to->nx - s_flyFrom.nx) * e, y = s_flyFrom.ny + (to->ny - s_flyFrom.ny) * e;
+            const float na = pa * (s_flyName + (1 - s_flyName) * e);
+            UiImage(name, x - w * 0.5f, y - h * 0.5f, w, h, 0.0f, D3DCOLOR_ARGB((int)(255 * na), 255, 255, 255));
+        }
+    }
+}
+
+// Where UiBrand puts the mark and the name of a logo `lh` high from `x` (measured on the pictures: the animated logo's
+// frame, xb_logo_anim.h; the still one, xb_logo.h, as its colour variants), for the flight to land on them; and how
+// much of it shows meanwhile.
+static float fly_target(float x, float cy, float lh, int animated)
+{
+    if (!s_fly || x < -1000) return 1.0f;   // (the off-screen calls that only measure it)
+    if (animated)
+    {
+        s_flyTo.mx = x + 0.45f * lh; s_flyTo.my = cy; s_flyTo.ms = 0.894f * lh;
+        s_flyTo.nx = x + 1.95f * lh; s_flyTo.ny = cy + 0.047f * lh; s_flyTo.nw = 2.04f * lh;
+    }
+    else
+    {
+        s_flyTo.mx = x + 0.544f * lh; s_flyTo.my = cy; s_flyTo.ms = 1.089f * lh;
+        s_flyTo.nx = x + 2.357f * lh; s_flyTo.ny = cy + 0.057f * lh; s_flyTo.nw = 2.474f * lh;
+    }
+    s_flyHasTo = 1;
+    return s_fly == 2 ? fly_ease(((UiTime() - s_flyAt) / FLY_S - 0.75f) / 0.25f) : 0.0f;
+}
+
 float UiBrand(float x, float cy, float size)
 {
     // The LAIKA 64 logo (mark and name in one picture), whatever the skin; animated in its own colours.
-    float pw, ph, lh = size * 1.9f, lw;
+    float pw, ph, lh = size * 1.9f, lw, a;
     IDirect3DTexture9 *tex;
     if (s_logoVarShown < 0 && (tex = brand_anim_tex()) != NULL)
     {
+        const D3DCOLOR col = D3DCOLOR_ARGB((int)(255 * (a = fly_target(x, cy, lh, 1))), 255, 255, 255);
         const int rows = (UI_LOGO_ANIM_FRAMES + UI_LOGO_ANIM_COLS - 1) / UI_LOGO_ANIM_COLS;
         const int f = (int)(UiTime() * 1000.0f / UI_LOGO_ANIM_MS) % UI_LOGO_ANIM_FRAMES;
         const float u0 = (float)(f % UI_LOGO_ANIM_COLS) / UI_LOGO_ANIM_COLS, u1 = u0 + 1.0f / UI_LOGO_ANIM_COLS;
@@ -2131,16 +2533,17 @@ float UiBrand(float x, float cy, float size)
         UiQuadsBegin(tex);
         xy[0] = x; xy[1] = cy - lh * 0.5f; xy[2] = x + lw; xy[3] = xy[1]; xy[4] = x; xy[5] = cy + lh * 0.5f;
         uv[0] = u0; uv[1] = v0; uv[2] = u1; uv[3] = v0; uv[4] = u0; uv[5] = v1;
-        UiTrisAdd(xy, uv, D3DCOLOR_ARGB(255, 255, 255, 255));
+        if (a > 0) UiTrisAdd(xy, uv, col);
         xy[0] = x + lw; xy[1] = cy - lh * 0.5f; xy[2] = x + lw; xy[3] = cy + lh * 0.5f; xy[4] = x; xy[5] = xy[3];
         uv[0] = u1; uv[1] = v0; uv[2] = u1; uv[3] = v1; uv[4] = u0; uv[5] = v1;
-        UiTrisAdd(xy, uv, D3DCOLOR_ARGB(255, 255, 255, 255));
+        if (a > 0) UiTrisAdd(xy, uv, col);
         UiQuadsEnd();
         return lw;
     }
     tex = brand_tex(&pw, &ph);
     lw = lh * pw / ph;
-    if (tex) UiImage(tex, x, cy - lh * 0.5f, lw, lh, 0.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+    a = fly_target(x, cy, lh, 0);
+    if (tex) { if (a > 0) UiImage(tex, x, cy - lh * 0.5f, lw, lh, 0.0f, D3DCOLOR_ARGB((int)(255 * a), 255, 255, 255)); }
     else UiText(UI_BOLD, size, x, cy, UI_COL_TEXT, "LAIKA 64", UI_LEFT);
     return lw;
 }
@@ -2525,6 +2928,31 @@ void UiInputInit(UiInput *in)
     in->repeatAt = GetTickCount() + REPEAT_FIRST_MS;
 }
 
+static int s_inputHold;
+void UiInputHold(int on) { s_inputHold = on != 0; }
+
+// The Chatpad's keys (and a USB keyboard's): XInput's keystrokes from any controller, the key presses kept one at a
+// time (a key let go is dropped).
+static XINPUT_KEYSTROKE s_padKey;
+static int s_padKeyHave;
+static int chatpad_fetch(void)
+{
+    XINPUT_KEYSTROKE ks;
+    int n = 0;
+    while (!s_padKeyHave && n++ < 16 && XInputGetKeystroke(XUSER_INDEX_ANY, XINPUT_FLAG_KEYBOARD, &ks) == ERROR_SUCCESS)
+        if (ks.Flags & (XINPUT_KEYSTROKE_KEYDOWN | XINPUT_KEYSTROKE_REPEAT)) { s_padKey = ks; s_padKeyHave = 1; }
+    return s_padKeyHave;
+}
+int UiChatpadPending(void) { return chatpad_fetch(); }
+int UiChatpadKey(unsigned *codepoint, int *vk)
+{
+    if (!chatpad_fetch()) return 0;
+    *codepoint = (s_padKey.Flags & XINPUT_KEYSTROKE_VALIDUNICODE) ? s_padKey.Unicode : 0;
+    *vk = s_padKey.VirtualKey;
+    s_padKeyHave = 0;
+    return 1;
+}
+
 WORD UiInputPoll(UiInput *in)
 {
     XINPUT_STATE st;
@@ -2537,6 +2965,14 @@ WORD UiInputPoll(UiInput *in)
         if (st.Gamepad.sThumbLY < -20000) b |= XINPUT_GAMEPAD_DPAD_DOWN;
         if (st.Gamepad.sThumbLX < -20000) b |= XINPUT_GAMEPAD_DPAD_LEFT;
         if (st.Gamepad.sThumbLX > 20000) b |= XINPUT_GAMEPAD_DPAD_RIGHT;
+    }
+    if (s_inputHold)
+    {
+        // held: what is pressed meanwhile is not a press once it ends (taken as already down)
+        in->prev = b;
+        in->held = b;
+        xb_audio_music_tick();
+        return 0;
     }
     down = b & ~in->prev;
     if (down & REPEATS)

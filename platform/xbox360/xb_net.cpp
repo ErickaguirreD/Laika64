@@ -206,16 +206,64 @@ static long long server_secs(const char *host)
     return when;
 }
 
+// The earliest the clock can be: the day this build was made (__DATE__, "Dec 23 2026"), never before NET_CLOCK_FLOOR.
+// (A fixed date got old: GitHub's release files had a certificate newer than it - TLS error 54.)
+static long long clock_floor(void)
+{
+    char v[40], mon[4] = { 0 };
+    int d = 0, y = 0;
+    long long b;
+    if (sscanf(__DATE__, "%3s %d %d", mon, &d, &y) != 3) return NET_CLOCK_FLOOR;
+    _snprintf(v, sizeof(v) - 1, ", %d %s %d 00:00:00", d, mon, y);
+    v[sizeof(v) - 1] = 0;
+    b = http_date(v);
+    return b > NET_CLOCK_FLOOR ? b : NET_CLOCK_FLOOR;
+}
+
+extern "C" LONG __stdcall NtSetSystemTime(LARGE_INTEGER *newTime, LARGE_INTEGER *oldTime);   // (xboxkrnl)
+
 // Before the first connection: the console's clock checked against a server's (once a session).
 static void clock_fix(const char *host)
 {
-    if (s_clockState == 2 || InterlockedCompareExchange(&s_clockState, 1, 0) != 0) return;
+    if (s_clockState == 2) return;
+    if (InterlockedCompareExchange(&s_clockState, 1, 0) != 0)
     {
-        const long long mine = console_secs(), theirs = server_secs(host);
+        // another thread is asking: its answer waited for (connecting meanwhile with the clock in 2005, the
+        // certificates failed - TLS error 54; LAIKA Launch's fix)
+        const DWORD t0 = GetTickCount();
+        while (s_clockState != 2 && GetTickCount() - t0 < 12000) Sleep(50);
+        return;
+    }
+    {
+        // (the host asked first, else other servers that answer plain HTTP)
+        static const char *const others[] = { "laika64.laikaemu.workers.dev", "www.google.com", "www.microsoft.com" };
+        const long long mine = console_secs(), floor = clock_floor();
+        long long theirs = server_secs(host);
+        int k;
+        for (k = 0; !theirs && k < (int)(sizeof(others) / sizeof(others[0])); k++)
+            if (_stricmp(host, others[k])) theirs = server_secs(others[k]);
         if (theirs && theirs >= NET_CLOCK_FLOOR - 86400) s_clockOffset = theirs - mine > 86400 || mine - theirs > 86400 ? theirs - mine : 0;
-        else if (mine < NET_CLOCK_FLOOR) s_clockOffset = NET_CLOCK_FLOOR - mine;
+        else if (mine < floor) s_clockOffset = floor - mine;
         if (s_clockOffset)
             H64_INFO("[net] the console's clock is %lld days off (%s): corrected", s_clockOffset / 86400, theirs ? "server's time" : "no server time");
+        if (s_clockOffset && theirs)
+        {
+            // the console's own clock set right too, as Aurora's time sync (the XEX's privilege 0 lets it): the games
+            // and the dashboard see the real date
+            FILETIME ft;
+            LARGE_INTEGER now, old;
+            LONG st;
+            GetSystemTimeAsFileTime(&ft);
+            now.LowPart = ft.dwLowDateTime;
+            now.HighPart = (LONG)ft.dwHighDateTime;
+            now.QuadPart += s_clockOffset * 10000000LL;
+            if ((st = NtSetSystemTime(&now, &old)) >= 0)
+            {
+                H64_INFO("[net] the console's clock set to the server's time");
+                s_clockOffset = 0;
+            }
+            else H64_INFO("[net] the console's clock not set (NtSetSystemTime %08X): the offset kept for the connections", (unsigned)st);
+        }
     }
     InterlockedExchange(&s_clockState, 2);
 }
@@ -553,7 +601,7 @@ static int path_shown(const char *path) { return (int)strcspn(path, "?"); }
 // the body goes into that file as it arrives (NetDownload), `cancel` set
 // stops it.
 static int request(const char *host, const char *path, u8 **body, u32 *bodyLen, u32 maxLen, char *location, int locSize,
-                   NetProgress *pr, FILE *sink, volatile long *cancel)
+                   NetProgress *pr, FILE *sink, volatile long *cancel, const char *extra = NULL)
 {
     NetTls *t = NULL;
     SOCKET s = INVALID_SOCKET;
@@ -569,8 +617,8 @@ static int request(const char *host, const char *path, u8 **body, u32 *bodyLen, 
     if (!head || !req) { free(head); free(req); return 0; }
     _snprintf(req, NET_URL_MAX + 511,
               "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: LAIKA64/" H64_VERSION_STRING
-              " (Xbox 360; https://github.com/ErickaguirreD/Laika64)\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
-              path, host);
+              " (Xbox 360; https://github.com/ErickaguirreD/Laika64)\r\nAccept: */*\r\n%sConnection: keep-alive\r\n\r\n",
+              path, host, extra ? extra : "");   // (extra: a header line of the caller's - a Range - with its CRLF)
     req[NET_URL_MAX + 511] = 0;
 
     for (attempt = 0; attempt < 2; attempt++)
@@ -797,7 +845,12 @@ int NetGet(const char *host, const char *path, int follow, u8 **body, u32 *len, 
 }
 
 static int net_get(const char *host, const char *path, int follow, u8 **body, u32 *len, u32 maxLen, char *location, int locSize,
-                   NetProgress *progress, FILE *sink, volatile long *cancel);
+                   NetProgress *progress, FILE *sink, volatile long *cancel, const char *extra = NULL);
+
+int NetGetHeaders(const char *host, const char *path, const char *headers, u8 **body, u32 *len, u32 maxLen)
+{
+    return net_get(host, path, 1, body, len, maxLen, NULL, 0, NULL, NULL, NULL, headers);
+}
 
 int NetGetEx(const char *host, const char *path, int follow, u8 **body, u32 *len, u32 maxLen, char *location, int locSize,
              NetProgress *progress)
@@ -810,9 +863,17 @@ int NetDownload(const char *host, const char *path, FILE *file, u32 *len, NetPro
     return net_get(host, path, 1, NULL, len, 0xFFFFFFFFu, NULL, 0, progress, file, cancel);
 }
 
+int NetDownloadRange(const char *host, const char *path, FILE *file, u32 from, u32 to, u32 *len, NetProgress *progress, volatile long *cancel)
+{
+    char range[64];
+    _snprintf(range, sizeof(range) - 1, "Range: bytes=%u-%u\r\n", from, to);
+    range[sizeof(range) - 1] = 0;
+    return net_get(host, path, 1, NULL, len, 0xFFFFFFFFu, NULL, 0, progress, file, cancel, range);
+}
+
 // The redirects followed (up to 4) round request().
 static int net_get(const char *host, const char *path, int follow, u8 **body, u32 *len, u32 maxLen, char *location, int locSize,
-                   NetProgress *progress, FILE *sink, volatile long *cancel)
+                   NetProgress *progress, FILE *sink, volatile long *cancel, const char *extra)
 {
     char curHost[128], *curPath = (char *)malloc(NET_URL_MAX + 1), *loc = (char *)malloc(NET_URL_MAX + 1);
     int hop, status = 0, done = 0;
@@ -825,7 +886,7 @@ static int net_get(const char *host, const char *path, int follow, u8 **body, u3
     curPath[NET_URL_MAX] = 0;
     for (hop = 0; hop < 5 && !done; hop++)
     {
-        status = request(curHost, curPath, body, len, maxLen, loc, NET_URL_MAX + 1, progress, sink, cancel);
+        status = request(curHost, curPath, body, len, maxLen, loc, NET_URL_MAX + 1, progress, sink, cancel, extra);
         if (location && locSize > 0)
         {
             strncpy(location, loc, locSize - 1);

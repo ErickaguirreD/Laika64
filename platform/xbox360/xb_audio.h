@@ -66,6 +66,13 @@ int xb_audio_preview_push(const s16 *pcm, u32 frames);
 u64 xb_audio_preview_played(void);
 void xb_audio_preview_close(void);
 
+// ---- A clip played once over everything (the online VS, xb_vs_sounds.h) ----
+// `pcm` (native 16-bit, kept by the caller while it plays): at the interface sounds' volume; with `pauseMusic` the
+// menus' music paused until xb_audio_clip_stop (resumed then when `resume`). 0 when it plays.
+int xb_audio_clip_play(const s16 *pcm, u32 frames, u32 rate, int channels, int pauseMusic = 1);
+void xb_audio_clip_stop(int resume);
+int xb_audio_clip_playing(void);   // 1 while it sounds
+
 // ---- Interface sounds (Settings > Sound > Interface sounds) ----
 // Short tones made here (no sound files), a different one per kind of press,
 // in the spirit of the console's own menus. Played on their own voices, at

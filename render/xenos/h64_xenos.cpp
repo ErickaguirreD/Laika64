@@ -483,7 +483,7 @@ static const char *a_c(u32 s)
     return t[s & 7];
 }
 
-enum { KEY_TWO_CYCLE = 1, KEY_FOG = 2, KEY_DEPTH = 4, KEY_3POINT = 8, KEY_BL_FOG = 16, KEY_BL_SHADEA = 32, KEY_ADITHER = 64 };
+enum { KEY_TWO_CYCLE = 1, KEY_FOG = 2, KEY_DEPTH = 4, KEY_3POINT = 8, KEY_BL_FOG = 16, KEY_BL_SHADEA = 32, KEY_ADITHER = 64, KEY_FOG_A = 128 };
 #define TRI_ZOUT 0x100   // batch flag beside H64_TRI_*: a vertex Z outside the RDP range
 
 // In the second cycle the RDP's TEXEL0 input is texel 1 and TEXEL1 is the next
@@ -586,7 +586,7 @@ static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
               (flags & KEY_DEPTH) ? "float d : DEPTH;" : "",
               (flags & KEY_3POINT) ? "tex3p(s0, tc.xy, tsize0)" : "tex2D(s0, tc.xy)",
               (flags & KEY_3POINT) ? "tex3p(s1, tc.zw, tsize1)" : "tex2D(s1, tc.zw)",
-              c0, c1, (flags & KEY_FOG) ? "  comb.rgb = lerp(comb.rgb, fogc.rgb, shade.a);\n" : "",
+              c0, c1, (flags & KEY_FOG) ? "  comb.rgb = lerp(comb.rgb, fogc.rgb, shade.a);\n" : (flags & KEY_FOG_A) ? "  comb.rgb = lerp(comb.rgb, fogc.rgb, fogc.a);\n" : "",
               // The blender's P is the fog colour (set_blend): the shader hands it over as its colour.
               (flags & KEY_BL_FOG) ? "  comb.rgb = fogc.rgb;\n" : "", (flags & KEY_BL_SHADEA) ? "  comb.a = shade.a;\n" : "",
               // Alpha compare against a random threshold, another each frame (RDP alpha dither):
@@ -1996,9 +1996,19 @@ static u32 display_quad(Xenos *x, const ViGeom *g, float ox, float oy, float uPe
     if (!width) width = 320;
     if (g)
     {
-        q->u0 = (g->sx0 + ox) * uPer; q->u1 = (g->sx1 + ox) * uPer;
+        // A VI scanning past the image's width shows black there, not what follows the line in the texture:
+        // Smash Remix's 4:3 menus in its widescreen mode (0.657 a pixel over 492: 323.4 pixels of 320 read,
+        // strips of other pictures at the right edge). The picture ends where the image does.
+        float sx1 = g->sx1, dx1 = g->dx1;
+        if (g->sx1 + ox > (float)width && g->sx1 > g->sx0 && (float)width - ox > g->sx0)
+        {
+            float k = ((float)width - ox - g->sx0) / (g->sx1 - g->sx0);
+            sx1 = g->sx0 + (g->sx1 - g->sx0) * k;
+            dx1 = g->dx0 + (g->dx1 - g->dx0) * k;
+        }
+        q->u0 = (g->sx0 + ox) * uPer; q->u1 = (sx1 + ox) * uPer;
         q->v0 = (g->sy0 + oy) * vPer; q->v1 = (g->sy1 + oy) * vPer;
-        q->px0 = (q->bw - w) / 2 + x->offsetX + g->dx0 * w; q->pw = (g->dx1 - g->dx0) * w;
+        q->px0 = (q->bw - w) / 2 + x->offsetX + g->dx0 * w; q->pw = (dx1 - g->dx0) * w;
         q->py0 = (q->bh - h) / 2 + x->offsetY + g->dy0 * h; q->ph = (g->dy1 - g->dy0) * h;
         lines = (u32)g->lines;
     }
@@ -2822,6 +2832,16 @@ static int set_blend(Xenos *x, int lastCycle)
     // P = fog over memory blends as P = in: the shader's colour is the fog colour then (KEY_BL_FOG).
     // Banjo-Kazooie tints the screen under water with a full-screen rectangle blended so; drawn
     // opaque, with the combiner's colour (0), the screen went black.
+    // P * 0 + mem * 1 (A zero, B one minus A or one): memory unchanged, whatever P is - only
+    // the depth is written. OoT's Lens of Truth masks the depth so (P the blend colour, Z from
+    // the primitive): drawn opaque, the combiner's grey covered the lens circle.
+    if (force && b[1] == 3 && b[2] == 1 && (b[3] == 0 || b[3] == 2))
+    {
+        x->dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        x->dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ZERO);
+        x->dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+        return 1;
+    }
     if (force && (b[0] == 0 || b[0] == 3) && b[2] == 1 && (b[1] == 0 || b[1] == 2) && b[3] == 0)
     {
         x->dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
@@ -2996,6 +3016,9 @@ static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *
     IDirect3DPixelShader9 *ps;
     if (two && b0[0] == 3 && b0[1] == 2 && b0[2] == 0 && b0[3] == 0) flags |= KEY_FOG;
     if (!two && b0[0] == 3 && b0[1] == 2 && b0[2] == 0 && b0[3] == 0) flags |= KEY_FOG;
+    // Fog colour * fog alpha + in * (1 - A) (G_RM_FOG_PRIM_A): the fog colour laid over by a strength of its own - Smash
+    // Bros.' flashes (a fighter come back, stunned by a broken shield) were ignored, the fighter as ever (12-25).
+    if (b0[0] == 3 && b0[1] == 1 && b0[2] == 0 && b0[3] == 0) flags |= KEY_FOG_A;
     if ((st->depthBlendFlags & DB_FORCE_BLEND) && bl[0] == 3 && bl[2] == 1 && bl[3] == 0)
     {
         // Fog colour * A + memory * (1 - A) (set_blend); A = shade alpha comes from the shader too.

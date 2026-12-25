@@ -83,6 +83,8 @@ void ConfigDefaults(Config *c)
     c->updateSeen[0] = 0;
     c->startScreen = 0;
     c->showNews = 1;
+    c->uiZoom = 100;
+    c->viewLock = 0;
     c->showFps = 0;
     c->perfItems = 0;
     c->perfPos = 2;
@@ -93,6 +95,8 @@ void ConfigDefaults(Config *c)
     c->artKind = 0;
     c->uiFont = 1;   // Roboto
     memset(c->path, 0, sizeof(c->path));
+    memset(c->viewSet, 0, sizeof(c->viewSet));     // (left as memory was, views never shown were saved with
+    memset(c->viewHave, 0, sizeof(c->viewHave));   // whatever it held: their settings at random)
     c->colorStyle = 0;
     c->updateCheck = 1;   // GitHub ErickaguirreD/Laika64: the check, and the updater when there is a newer release
     c->artDownload = 1;
@@ -133,7 +137,7 @@ void ConfigDefaults(Config *c)
     c->startRom[0] = 0;
     c->shotBtn1 = c->shotBtn2 = -1;
     c->browserDesign = 0;
-    c->homeView = 0;
+    c->homeView = 3;   // (12-25: the Xbox 360 view by default)
     c->bgEffect = 18;   // the nebula (BGFX_NEBULA): what the setup assistant shows
     c->fxColor[0] = c->fxColor[1] = c->fxColor[2] = 0;   // the effect's own colours
     c->fxOpacity = 100;
@@ -207,6 +211,7 @@ void ConfigDefaults(Config *c)
     c->texR3 = 1;   // R3 x2: the HD textures on and off in game
     ConfigHotkeyDefaults(c);
     c->stretch = 1;   // "16:9 by software" (the wider 3D) off: the 4:3 picture stretched, no graphics errors
+    c->wsNative = 1;   // "Native 16:9": the games' own 16:9
     c->asyncGfx = 1;
     c->netBlackhole = 0;
     c->p2pDrop = 0;
@@ -237,8 +242,9 @@ int ConfigParseFile(Config *c, const char *path)
     // Menu files written before settingsver=2 saved V-Sync on by default
     // (2.0.2-2.0.4): their vsync=1 is not a choice, and V-Sync made busy
     // games slower (Mario Tennis); it is off by default again. Before settingsver=3 the same with stretch=0:
-    // "16:9 by software" (the wider 3D, graphics errors in some games) was on by default; off now.
-    int menuFile = 0, settingsVer = 0, vsync = -1, stretch = -1;
+    // "16:9 by software" (the wider 3D, graphics errors in some games) was on by default; off now. Before settingsver=4
+    // (3.8) the main menu's look: the Xbox 360 view for everyone once (homeview=3), then each one's own choice.
+    int menuFile = 0, settingsVer = 0, vsync = -1, stretch = -1, homeView = -1;
     int shotSeen = 0, hkShotSeen = 0;   // an old screenshot combo, and the shortcut that replaces it
     if (!f) return 0;
     while (fgets(line, sizeof(line), f))
@@ -249,7 +255,7 @@ int ConfigParseFile(Config *c, const char *path)
         if (line[0] == '#' || line[0] == ';' || !eq) continue;
         *eq = 0;
         // Outside the chain below: it is at the compiler's limit of nested else-ifs.
-        if (!strcmp(line, "homeview")) c->homeView = atoi(eq + 1);   // (out of the chain below: it is at the compiler's limit)
+        if (!strcmp(line, "homeview")) homeView = atoi(eq + 1);   // (out of the chain below: it is at the compiler's limit)
         if (!strcmp(line, "devmode")) c->devMode = atoi(eq + 1);
         if (!strcmp(line, "audiocheck")) c->audioCheck = atoi(eq + 1);
         if (!strcmp(line, "gfxlog")) c->gfxLog = atoi(eq + 1);
@@ -266,8 +272,14 @@ int ConfigParseFile(Config *c, const char *path)
         {
             // one view's own settings (ConfigViewStore)
             const int d = atoi(line + 4);
+            // (each field's highest value: a line out of them was written from memory never set - before 3.7.4 - and is dropped)
+            static const int most[CONFIG_VIEW_FIELDS] = { 31, 2, 1, 1, 1, 1, 1, 6, 3 };
             int v[CONFIG_VIEW_FIELDS] = { 0, 0, 0, 1, 1, 0, 0, 0, 3 }, k;
-            if (d >= 0 && d < CONFIG_VIEWS && sscanf(eq + 1, "%d,%d,%d,%d,%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8]) >= 7)
+            int ok = d >= 0 && d < CONFIG_VIEWS &&
+                     sscanf(eq + 1, "%d,%d,%d,%d,%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8]) >= 7;
+            for (k = 0; ok && k < CONFIG_VIEW_FIELDS; k++)
+                if (v[k] < 0 || v[k] > most[k]) ok = 0;
+            if (ok)
             {
                 for (k = 0; k < CONFIG_VIEW_FIELDS; k++) c->viewSet[d][k] = v[k];
                 c->viewHave[d] = 1;
@@ -285,6 +297,8 @@ int ConfigParseFile(Config *c, const char *path)
         if (!strcmp(line, "intro")) c->intro = atoi(eq + 1);
         if (!strcmp(line, "startscreen")) c->startScreen = atoi(eq + 1);
         if (!strcmp(line, "shownews")) c->showNews = atoi(eq + 1);
+        if (!strcmp(line, "uizoom")) { c->uiZoom = atoi(eq + 1); if (c->uiZoom < 80) c->uiZoom = 80; if (c->uiZoom > 110) c->uiZoom = 110; }
+        if (!strcmp(line, "viewlock")) c->viewLock = atoi(eq + 1) ? 1 : 0;
         if (!strcmp(line, "statsshare")) c->statsShare = atoi(eq + 1) > 0 ? 1 : atoi(eq + 1) < 0 ? -1 : 0;
         if (!strcmp(line, "brightlevel")) c->brightLevel = atoi(eq + 1);
         if (!strcmp(line, "sharplevel")) c->sharpLevel = atoi(eq + 1);
@@ -299,6 +313,7 @@ int ConfigParseFile(Config *c, const char *path)
         if (!strcmp(line, "p2pdrop")) c->p2pDrop = atoi(eq + 1);
         if (!strcmp(line, "netchat")) c->netChatShow = atoi(eq + 1) != 0;
         if (!strcmp(line, "netplayers")) c->netPlayersShow = atoi(eq + 1) != 0;
+        if (!strcmp(line, "wsnative")) c->wsNative = atoi(eq + 1) != 0;
         if (!strcmp(line, "resolution"))
         {
             // Older files: 1-3 native x1, x2, x3 (4:3), 4 HD 1280x720 (16:9).
@@ -370,7 +385,7 @@ int ConfigParseFile(Config *c, const char *path)
         else if (!strcmp(line, "wallfit")) c->wallFit = atoi(eq + 1);
         else if (!strcmp(line, "wallshuffle")) c->wallShuffle = atoi(eq + 1);
         else if (!strcmp(line, "bordercolor")) c->borderColor = atoi(eq + 1);
-        else if (!strcmp(line, "borderopacity")) c->borderOpacity = atoi(eq + 1);
+        else if (!strcmp(line, "borderopacity")) c->borderOpacity = atoi(eq + 1) < 30 ? 30 : atoi(eq + 1);   // (30..100 since 12-25)
         else if (!strcmp(line, "borderwidth")) c->borderWidth = atoi(eq + 1);
         else if (!strcmp(line, "borderglow")) c->borderGlow = atoi(eq + 1);
         else if (!strcmp(line, "panelopacity")) c->panelOpacity = atoi(eq + 1);
@@ -494,6 +509,7 @@ int ConfigParseFile(Config *c, const char *path)
     fclose(f);
     if (vsync >= 0 && !(menuFile && settingsVer < 2 && vsync == 1)) c->vsync = vsync;
     if (stretch >= 0 && !(menuFile && settingsVer < 3 && stretch == 0)) c->stretch = stretch;
+    if (homeView >= 0) c->homeView = menuFile && settingsVer < 4 ? 3 : homeView;
     if (c->vsync == 1) c->vsync = 2;   // the "normal" mode is gone: V-Sync on is the one that always waits
     if (c->brightLevel < 0 || c->brightLevel > 100)
     {
@@ -531,7 +547,7 @@ int ConfigWriteMenuKeys(const Config *c, const char *path, int withLastRom)
     FILE *f = fopen(path, "w");
     int i;
     if (!f) return 0;
-    fprintf(f, "# Written by the LAIKA 64 menu\nsettingsver=3\ncpu=%s\nhle=%d\naudioms=%d\nsmooth=%d\nshowfps=%d\n", c->cpu, c->hle, c->audioMs,
+    fprintf(f, "# Written by the LAIKA 64 menu\nsettingsver=4\ncpu=%s\nhle=%d\naudioms=%d\nsmooth=%d\nshowfps=%d\n", c->cpu, c->hle, c->audioMs,
             c->smooth, c->perfItems ? 1 : 0);
     fprintf(f, "perfitems=%d\nperfpos=%d\nperfsize=%d\nperfcolor=%d\nperfbox=%d\nperffahrenheit=%d\n", c->perfItems, c->perfPos, c->perfSize,
             c->perfColor, c->perfBox, c->perfFahrenheit);
@@ -539,14 +555,14 @@ int ConfigWriteMenuKeys(const Config *c, const char *path, int withLastRom)
             c->descTranslate, c->gameBackdrop);
     fprintf(f, "texfilter=%d\nsharpen=%d\nblur=%d\nscreen=%d\nbrightness=%d\nvsync=%d\nstretch=%d\ndeflicker=%d\n",
             c->texFilter, c->sharpen, c->blur, c->screen, c->brightness, c->vsync, c->stretch, c->deflicker);
-    fprintf(f, "reserveframe=%d\n", c->frameReserve);
+    fprintf(f, "reserveframe=%d\nwsnative=%d\n", c->frameReserve, c->wsNative);
     fprintf(f, "hirestex=%d\n", c->hiTex);
     if (c->hiTexFile[0]) fprintf(f, "hirestexfile=%s\n", c->hiTexFile);
     fprintf(f, "shotbtn1=%s\nshotbtn2=%s\n", c->shotBtn1 >= 0 ? h64_padmap_source_name(c->shotBtn1) : "none",
             c->shotBtn2 >= 0 ? h64_padmap_source_name(c->shotBtn2) : "none");
     fprintf(f, "zoom=%d\nposx=%d\nposy=%d\nrumble=%d\n", c->zoom, c->offsetX, c->offsetY, c->rumble);
     fprintf(f, "devmode=%d\ngfxlog=%d\ntexr3=%d\n", c->devMode, c->gfxLog, c->texR3);
-    fprintf(f, "startscreen=%d\nshownews=%d\n", c->startScreen, c->showNews);
+    fprintf(f, "startscreen=%d\nshownews=%d\nuizoom=%d\nviewlock=%d\n", c->startScreen, c->showNews, c->uiZoom, c->viewLock);
     fprintf(f, "panelcolor=%d\nintro=%d\nbrightlevel=%d\nsharplevel=%d\nblurlevel=%d\n", c->panelColor, c->intro, c->brightLevel,
             c->sharpLevel, c->blurLevel);
     fprintf(f, "hk_save=%X\nhk_load=%X\nhk_slotprev=%X\nhk_slotnext=%X\nhk_shot=%X\n", c->hotkey[HK_SAVE], c->hotkey[HK_LOAD],
